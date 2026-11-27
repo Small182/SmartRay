@@ -25,3 +25,7 @@ IPA з Actions непідписана. Для встановлення на iPho
 ## Безкоштовний тест Bluetooth Classic
 
 CI пакує також SmartRay-Bluetooth-unsigned.ipa з тієї ж непідписаної збірки SDK 1.1.0. Цей варіант декларує External Accessory (com.meta.ar.wearable) без Wi-Fi конфігурації та використовує той самий bundle ID. Підписати звичайним безкоштовним Apple ID через Sideloadly; не додавати Wi-Fi entitlement. Для локального тесту, не для App Store. Працездатність цього транспорту на поточній прошивці Gen 2 та після перепідпису не підтверджена. Встановлювати по одному варіанту; після зміни повторити реєстрацію в Meta AI. Якщо 1.1.0 не працює, наступний експеримент — SDK 0.9.0.
+
+## 0.2.0 — Apple-style interface
+
+Four native tabs, automatic/light/dark themes, camera preview and quick actions, local assistant with spoken results, on-device gallery with saved photos and analysis history. The assistant is still local OCR/classification, not conversational AI. Voice questions, Siri, video and cloud AI are not yet implemented. Simulator screenshot states use sample data and do not prove device connectivity.

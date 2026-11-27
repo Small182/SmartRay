@@ -1,0 +1,339 @@
+import SwiftUI
+import UIKit
+import MWDATCore
+import MWDATCamera
+
+struct RayEntry: Identifiable, Codable, Hashable {
+    let id: UUID
+    let date: Date
+    let result: String
+    var image: UIImage? { UIImage(contentsOfFile: RayLibrary.folder.appendingPathComponent(id.uuidString + ".jpg").path) }
+}
+enum RayLibrary {
+    static var folder: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SmartRayLibrary", isDirectory: true) }
+    static var index: URL { folder.appendingPathComponent("index.json") }
+    static func load() -> [RayEntry] {
+        guard let data = try? Data(contentsOf: index) else { return [] }
+        return (try? JSONDecoder().decode([RayEntry].self, from: data)) ?? []
+    }
+    static func save(_ image: UIImage, result: String) throws -> RayEntry {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let item = RayEntry(id: UUID(), date: Date(), result: result)
+        guard let data = image.jpegData(compressionQuality: 0.9) else { throw CocoaError(.fileWriteUnknown) }
+        try data.write(to: folder.appendingPathComponent(item.id.uuidString + ".jpg"), options: .atomic)
+        return item
+    }
+    static func persist(_ entries: [RayEntry]) {
+        do { try JSONEncoder().encode(entries).write(to: index, options: .atomic) }
+        catch { NSLog("SmartRay gallery index: %@", error.localizedDescription) }
+    }
+    static func remove(_ item: RayEntry) {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(item.id.uuidString + ".jpg"))
+    }
+}
+
+private enum RayTab: Hashable { case home, assistant, gallery, settings }
+private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
+
+struct Dashboard: View {
+    @StateObject private var model = GlassesModel()
+    @State private var tab: RayTab = .home
+    @State private var showPermission = false
+    @State private var showPicker = false
+    @State private var selected: RayEntry?
+    @AppStorage("appearance") private var appearance = "system"
+    private var screenshotMode: String? {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--screenshot"), args.indices.contains(i + 1) { return args[i + 1] }
+        #endif
+        return nil
+    }
+    var body: some View {
+        TabView(selection: $tab) {
+            NavigationStack { home.navigationTitle("SmartRay") }
+                .tabItem { Label("Головна", systemImage: "house") }.tag(RayTab.home)
+            NavigationStack { assistant.navigationTitle("Асистент") }
+                .tabItem { Label("Асистент", systemImage: "sparkles") }.tag(RayTab.assistant)
+            NavigationStack { gallery.navigationTitle("Галерея") }
+                .tabItem { Label("Галерея", systemImage: "photo.on.rectangle") }.tag(RayTab.gallery)
+            NavigationStack { settings.navigationTitle("Налаштування") }
+                .tabItem { Label("Параметри", systemImage: "gearshape") }.tag(RayTab.settings)
+        }
+        .tint(rayBlue)
+        .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+        .task { if screenshotMode == nil { await model.monitorRegistration() } }
+        .task { if screenshotMode == nil { await model.monitorDevices() } }
+        .onOpenURL { url in Task { await model.handle(url) } }
+        .onAppear {
+            #if DEBUG
+            if let state = screenshotMode {
+                model.prepareScreenshot(state)
+                switch state {
+                case "assistant", "analysis": tab = .assistant
+                case "gallery", "detail": tab = .gallery
+                case "settings": tab = .settings
+                default: tab = .home
+                }
+                if state == "detail" { selected = model.history.first }
+                if state == "permission" { showPermission = true }
+                if state == "picker" { showPicker = true }
+            }
+            #endif
+        }
+        .confirmationDialog("Доступ до камери може відкрити Meta AI", isPresented: $showPermission, titleVisibility: .visible) {
+            Button("Продовжити") { Task { await model.startCamera() } }
+            Button("Скасувати", role: .cancel) {}
+        }
+        .sheet(isPresented: $showPicker) {
+            PhotoTestPicker { image in
+                showPicker = false
+                if let image { tab = .assistant; Task { await model.recognize(image) } }
+            }
+        }
+        .sheet(item: $selected) { item in
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let image = item.image {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 440)
+                                .frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 24))
+                        }
+                        Text(item.date.formatted(date: .abbreviated, time: .shortened)).font(.subheadline).foregroundStyle(.secondary)
+                        if !item.result.isEmpty {
+                            Text(item.result).textSelection(.enabled)
+                            Button("Озвучити", systemImage: "speaker.wave.2") { model.speak(item.result) }
+                                .buttonStyle(.bordered)
+                        } else {
+                            Button("Аналізувати", systemImage: "sparkles") {
+                                if let image = item.image { selected = nil; tab = .assistant; Task { await model.recognize(image) } }
+                            }.buttonStyle(.borderedProminent)
+                        }
+                    }.padding(20)
+                }.navigationTitle("Знімок").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Закрити") { selected = nil } }
+                        ToolbarItem(placement: .primaryAction) { Button(role: .destructive) { model.remove(item); selected = nil } label: { Image(systemName: "trash") } }
+                    }
+            }
+        }
+        .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
+            Button("OK") { model.message = "" }
+        } message: { Text(model.message) }
+    }
+
+    private var connected: Bool { model.sessionState == .started }
+    private var streaming: Bool { model.streamState == .streaming }
+    private var status: String {
+        if connected { return "Підключено" }
+        if model.sessionState == .paused { return "На паузі" }
+        if model.sessionState == .starting { return "Підключення…" }
+        if model.sessionState == .stopping { return "Відключення…" }
+        return model.available ? "Готові до підключення" : "Окуляри не підключені"
+    }
+
+    private var home: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 15) {
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Ray-Ban Meta").font(.title2.weight(.semibold))
+                            Text("Розумні окуляри").font(.subheadline).foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Circle().fill(connected ? Color.green : Color.secondary).frame(width: 8, height: 8)
+                                Text(status).font(.caption.weight(.medium))
+                            }.padding(.horizontal, 10).padding(.vertical, 7).background(.thinMaterial, in: Capsule())
+                        }
+                        Spacer()
+                        Image(systemName: "eyeglasses").font(.system(size: 60, weight: .light)).foregroundStyle(rayBlue)
+                            .accessibilityHidden(true)
+                    }
+                    if !model.registered {
+                        primary("Налаштувати окуляри", icon: "link") { Task { await model.register() } }
+                    } else if connected {
+                        Button("Відключити", systemImage: "link.badge.minus") { model.disconnect() }.buttonStyle(.bordered)
+                    } else if model.sessionState == .paused {
+                        primary("Відновити", icon: "play.fill") { model.resume() }
+                    } else {
+                        primary("Підключити", icon: "link") { model.connect() }
+                            .disabled(!model.available || model.sessionState == .starting || model.sessionState == .stopping)
+                    }
+                }.rayCard()
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Мій погляд").font(.headline)
+                        Spacer()
+                        if streaming { Label("LIVE", systemImage: "circle.fill").font(.caption2.bold()).foregroundStyle(.red) }
+                        else { Text("Камера").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.10, green: 0.13, blue: 0.19))
+                        if let frame = model.frame {
+                            Image(uiImage: frame).resizable().scaledToFit().frame(maxHeight: 320)
+                        } else {
+                            VStack(spacing: 10) {
+                                Image(systemName: "viewfinder").font(.system(size: 42, weight: .ultraLight))
+                                Text("Світ твоїми очима").font(.headline)
+                                Text("Зображення з камери окулярів").font(.caption).foregroundStyle(.white.opacity(0.7))
+                            }.foregroundStyle(.white).padding(24)
+                        }
+                    }.frame(minHeight: 186).clipShape(RoundedRectangle(cornerRadius: 22))
+                    if model.streamState == .stopped {
+                        primary("Увімкнути камеру", icon: "video") { showPermission = true }
+                            .disabled(!connected || model.requestingCamera)
+                    } else {
+                        primary("Вимкнути камеру", icon: "stop.fill") { model.stopCamera() }
+                            .disabled(model.streamState == .stopping)
+                    }
+                    HStack(spacing: 8) {
+                        quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!streaming || model.photoPending)
+                        quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!streaming || model.frame == nil || model.analyzing)
+                        quick("Асистент", icon: "sparkles") { tab = .assistant }
+                    }
+                }.rayCard()
+            }.padding(20)
+        }.background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var assistant: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                VStack(spacing: 15) {
+                    Button { if streaming && model.frame != nil { analyzeFrame() } else { showPicker = true } } label: {
+                        ZStack {
+                            Circle().fill(rayBlue.opacity(0.10)).frame(width: 150, height: 150)
+                            Circle().fill(rayBlue.opacity(0.15)).frame(width: 128, height: 128)
+                            Circle().fill(LinearGradient(colors: [Color.cyan, rayBlue, Color.indigo], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: 104, height: 104)
+                                .shadow(color: rayBlue.opacity(0.35), radius: 20, y: 8)
+                            if model.analyzing { ProgressView().tint(.white) }
+                            else { Image(systemName: "sparkles").font(.system(size: 42, weight: .light)).foregroundStyle(.white) }
+                        }
+                    }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
+                    Text("Що я бачу?").font(.title2.bold())
+                    Text(streaming ? "Торкнись, щоб проаналізувати поточний кадр." : "Підключи камеру або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Label("Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
+                }.frame(maxWidth: .infinity).rayCard()
+                if !model.analysis.isEmpty {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label("Результат", systemImage: "sparkles").font(.headline)
+                        Text(model.analysis).textSelection(.enabled)
+                        Button("Озвучити відповідь", systemImage: "speaker.wave.2") { model.speak(model.analysis) }.buttonStyle(.bordered)
+                    }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Голосовий діалог").font(.headline)
+                    Label("Поки доступне озвучення відповідей. Голосові запитання та Siri ще не підключені.", systemImage: "mic.slash").font(.subheadline).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
+                if model.history.contains(where: { !$0.result.isEmpty }) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Останні запити").font(.headline)
+                        ForEach(Array(model.history.filter { !$0.result.isEmpty }.prefix(5))) { item in
+                            Button { selected = item } label: {
+                                HStack {
+                                    Image(systemName: "text.viewfinder").foregroundStyle(rayBlue)
+                                    VStack(alignment: .leading) {
+                                        Text(item.result).lineLimit(2).foregroundStyle(.primary)
+                                        Text(item.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }.rayCard()
+                }
+            }.padding(20)
+        }.background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var gallery: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Фото та результати аналізу").font(.subheadline).foregroundStyle(.secondary)
+                if model.history.isEmpty {
+                    ContentUnavailableView("Поки немає знімків", systemImage: "photo.stack", description: Text("Зроби фото з окулярів або проаналізуй зображення з iPhone."))
+                    primary("Вибрати фото", icon: "photo") { showPicker = true }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 6)], spacing: 6) {
+                        ForEach(model.history) { item in
+                            Button { selected = item } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    GeometryReader { geo in
+                                        if let image = item.image {
+                                            Image(uiImage: image).resizable().scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
+                                        } else {
+                                            Color.secondary.opacity(0.15).overlay(Image(systemName: "photo"))
+                                        }
+                                    }
+                                    if !item.result.isEmpty {
+                                        Image(systemName: "sparkles").font(.caption.bold()).foregroundStyle(.white).padding(7).background(.black.opacity(0.5), in: Circle()).padding(6)
+                                    }
+                                }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 12))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }.padding(20)
+        }.background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var settings: some View {
+        Form {
+            Section("Окуляри") {
+                LabeledContent("Модель", value: "Ray-Ban Meta")
+                LabeledContent("Стан", value: status)
+                LabeledContent("Meta AI", value: model.registered ? "Підключено" : "Не зареєстровано")
+                if !model.registered { Button("Зареєструвати в Meta AI") { Task { await model.register() } } }
+            }
+            Section("Асистент") {
+                LabeledContent("Режим AI", value: "Apple Vision")
+                Toggle("Озвучувати результати", isOn: $model.speakResults)
+                Picker("Мова озвучення", selection: $model.voiceLanguage) {
+                    Text("Українська").tag("uk-UA")
+                    Text("English").tag("en-US")
+                }
+                Text("Локальне розпізнавання без API-ключа. Хмарний AI та голосові запитання ще не доступні.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Зовнішній вигляд") {
+                Picker("Тема", selection: $appearance) {
+                    Text("Системна").tag("system")
+                    Text("Світла").tag("light")
+                    Text("Темна").tag("dark")
+                }
+            }
+            Section("Про SmartRay") {
+                LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
+                LabeledContent("Meta DAT SDK", value: "1.1.0")
+                Link("Репозиторій", destination: URL(string: "https://github.com/Small182/SmartRay")!)
+                Button("Тест локального AI") { showPicker = true }
+            }
+        }
+    }
+    private func analyzeFrame() {
+        guard let frame = model.frame, streaming else { return }
+        tab = .assistant
+        Task { await model.recognize(frame) }
+    }
+    private func primary(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 8)
+        }.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 15))
+    }
+    private func quick(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.title2)
+                Text(title).font(.caption.weight(.medium))
+            }.frame(maxWidth: .infinity).padding(.vertical, 10)
+        }.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 14))
+    }
+}
+private extension View {
+    func rayCard() -> some View {
+        self.padding(16)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 26))
+            .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary.opacity(0.05), lineWidth: 1))
+    }
+}

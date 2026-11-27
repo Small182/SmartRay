@@ -36,6 +36,28 @@ final class GlassesModel: ObservableObject {
     @Published var analyzing = false
     @Published var photoPending = false
     @Published var requestingCamera = false
+    @Published var history: [RayEntry] = RayLibrary.load()
+    @AppStorage("speakResults") var speakResults = true
+    @AppStorage("voiceLanguage") var voiceLanguage = "uk-UA"
+    func remember(_ image: UIImage, result: String = "") {
+        do {
+            let item = try RayLibrary.save(image, result: result)
+            history.insert(item, at: 0)
+            RayLibrary.persist(history)
+        } catch { message = "Не вдалося зберегти в галерею: " + error.localizedDescription }
+    }
+    func remove(_ item: RayEntry) {
+        RayLibrary.remove(item)
+        history.removeAll { $0.id == item.id }
+        RayLibrary.persist(history)
+    }
+    func speak(_ text: String) {
+        guard !text.isEmpty else { return }
+        speaker.stopSpeaking(at: .immediate)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: voiceLanguage)
+        speaker.speak(utterance)
+    }
     private let wearables = Wearables.shared
     private lazy var selector = AutoDeviceSelector(wearables: wearables)
     private var session: DeviceSession?
@@ -52,7 +74,7 @@ final class GlassesModel: ObservableObject {
         registered = state != "home"
         available = registered
         sessionState = registered ? .started : .idle
-        if state == "camera" || state == "analysis" {
+        if ["camera", "analysis", "assistant", "gallery", "detail"].contains(state) {
             streamState = .streaming
             frame = UIGraphicsImageRenderer(size: CGSize(width: 504, height: 896)).image { ctx in
                 UIColor(red: 0.10, green: 0.19, blue: 0.25, alpha: 1).setFill()
@@ -67,10 +89,11 @@ final class GlassesModel: ObservableObject {
                 ("ТЕСТОВИЙ КАДР\nSmartRay" as NSString).draw(in: CGRect(x: 30, y: 365, width: 444, height: 140), withAttributes: attributes)
             }
         }
-        if state == "analysis" {
+        if state == "analysis" || state == "assistant" || state == "gallery" || state == "detail" {
+            analysis = "Текст: SmartRay — тестовий кадр\nОб’єкти (EN): test image"
+            if let frame, history.isEmpty, state == "gallery" || state == "detail" { remember(frame, result: analysis) }
             frame = nil
             streamState = .stopped
-            analysis = "Текст: SmartRay — тестовий кадр\nОб’єкти (EN): test image"
         }
     }
     #endif
@@ -203,9 +226,10 @@ final class GlassesModel: ObservableObject {
         }
     }
     private func savePhoto(_ data: Data) async {
+        if let image = UIImage(data: data) { remember(image) }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            message = "Немає дозволу зберігати фото."; return
+            message = "Фото збережено в SmartRay. Дозвіл на системну галерею не надано."; return
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
@@ -233,116 +257,12 @@ final class GlassesModel: ObservableObject {
             }.value
             analysis = (result.0.isEmpty ? "Текст не знайдено." : "Текст: " + result.0.joined(separator: "\n")) +
                 "\n" + (result.1.isEmpty ? "Об’єкти не визначено." : "Об’єкти (EN): " + result.1.joined(separator: ", "))
-            let utterance = AVSpeechUtterance(string: result.0.isEmpty ? "Текст не знайдено." : result.0.joined(separator: ". "))
-            utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
-            speaker.stopSpeaking(at: .immediate)
-            speaker.speak(utterance)
+            remember(image, result: analysis)
+            if speakResults { speak(result.0.isEmpty ? "Текст не знайдено." : result.0.joined(separator: ". ")) }
         } catch { message = error.localizedDescription }
     }
 }
 
-struct Dashboard: View {
-    @StateObject private var model = GlassesModel()
-    @State private var showPermission = false
-    @State private var testImage: UIImage?
-    @State private var showPicker = false
-    private var screenshotMode: String? {
-        #if DEBUG
-        let args = ProcessInfo.processInfo.arguments
-        if let i = args.firstIndex(of: "--screenshot"), args.indices.contains(i + 1) { return args[i + 1] }
-        #endif
-        return nil
-    }
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    HStack {
-                        Image(systemName: "eyeglasses").font(.system(size: 40))
-                        VStack(alignment: .leading) {
-                            Text("Ray-Ban Meta").font(.title2.bold())
-                            Text(model.available ? "Окуляри доступні" : "Очікування окулярів").foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Circle().fill(model.available ? Color.green : Color.gray).frame(width: 10, height: 10)
-                    }
-                    GroupBox("Підключення") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(model.registered ? "Зареєстровано в Meta AI" : "Потрібна реєстрація в Meta AI")
-                            Text("Сесія: " + String(describing: model.sessionState)).font(.caption)
-                            if !model.registered {
-                                Button("Зареєструвати") { Task { await model.register() } }
-                            }
-                            if model.sessionState == .idle || model.sessionState == .stopped {
-                                Button("Підключити окуляри") { model.connect() }.disabled(!model.registered || !model.available)
-                            } else {
-                                Button("Відключити") { model.disconnect() }.disabled(model.sessionState == .stopping)
-                            }
-                            if model.sessionState == .paused { Button("Відновити") { model.resume() } }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    GroupBox("Камера") {
-                        VStack(spacing: 12) {
-                            if let frame = model.frame {
-                                Image(uiImage: frame).resizable().scaledToFit().frame(maxHeight: 380).clipShape(RoundedRectangle(cornerRadius: 12))
-                            } else {
-                                Image(systemName: "video.slash").font(.largeTitle).frame(height: 130)
-                            }
-                            Text(String(describing: model.streamState)).font(.caption).foregroundStyle(.secondary)
-                            if model.streamState == .stopped {
-                                Button("Увімкнути камеру") { showPermission = true }
-                                    .disabled(model.sessionState != .started || model.requestingCamera)
-                            } else {
-                                Button("Вимкнути камеру") { model.stopCamera() }.disabled(model.streamState == .stopping)
-                            }
-                            HStack {
-                                Button("Фото", systemImage: "camera") { model.takePhoto() }
-                                    .disabled(model.streamState != .streaming || model.photoPending)
-                                Spacer()
-                                Button("Що я бачу?", systemImage: "sparkle.magnifyingglass") {
-                                    if let frame = model.frame { Task { await model.recognize(frame) } }
-                                }.disabled(model.streamState != .streaming || model.frame == nil || model.analyzing)
-                            }
-                        }.frame(maxWidth: .infinity)
-                    }
-                    GroupBox("Локальний аналіз") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Apple Vision · без API-ключа").font(.caption).foregroundStyle(.secondary)
-                            Button("Перевірити на фото з iPhone") { showPicker = true }
-                            if model.analyzing { ProgressView() }
-                            if !model.analysis.isEmpty { Text(model.analysis).textSelection(.enabled) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    if !model.message.isEmpty { Text(model.message).font(.footnote).textSelection(.enabled) }
-                }.padding()
-            }
-            .navigationTitle("SmartRay")
-            .buttonStyle(.bordered)
-            .task { if screenshotMode == nil { await model.monitorRegistration() } }
-            .task { if screenshotMode == nil { await model.monitorDevices() } }
-            .onAppear {
-                #if DEBUG
-                if let state = screenshotMode {
-                    model.prepareScreenshot(state)
-                    if state == "permission" { showPermission = true }
-                    if state == "picker" { showPicker = true }
-                }
-                #endif
-            }
-            .onOpenURL { url in Task { await model.handle(url) } }
-            .confirmationDialog("Доступ до камери може відкрити Meta AI", isPresented: $showPermission) {
-                Button("Продовжити") { Task { await model.startCamera() } }
-                Button("Скасувати", role: .cancel) {}
-            }
-            .sheet(isPresented: $showPicker) {
-                PhotoTestPicker { image in
-                    if let image { Task { await model.recognize(image) } }
-                    showPicker = false
-                }
-            }
-        }
-    }
-}
 import PhotosUI
 struct PhotoTestPicker: UIViewControllerRepresentable {
     let completion: (UIImage?) -> Void

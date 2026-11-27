@@ -31,14 +31,20 @@ jobs:
       - name: Capture screens
         run: |
           mkdir -p screenshots
-          xcrun simctl status_bar "$DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl status_bar "$DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          xcrun simctl ui "$DEVICE" appearance light
           xcrun simctl install "$DEVICE" build-sim/Build/Products/Debug-iphonesimulator/SmartRay.app
-          for state in home connected camera analysis permission picker; do
+          for state in home connected camera assistant gallery detail settings permission picker; do
             xcrun simctl terminate "$DEVICE" com.small182.smartray || true
             xcrun simctl launch "$DEVICE" com.small182.smartray --screenshot "$state"
-            sleep 3
+            sleep 4
             xcrun simctl io "$DEVICE" screenshot "screenshots/$state.png"
           done
+          xcrun simctl terminate "$DEVICE" com.small182.smartray || true
+          xcrun simctl ui "$DEVICE" appearance dark
+          xcrun simctl launch "$DEVICE" com.small182.smartray --screenshot connected
+          sleep 4
+          xcrun simctl io "$DEVICE" screenshot screenshots/home-dark.png
       - uses: actions/upload-artifact@v4
         with:
           name: SmartRay-simulator-screenshots
