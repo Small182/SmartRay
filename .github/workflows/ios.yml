@@ -25,6 +25,25 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SmartRay.app Payload/
           zip -qry SmartRay-unsigned.ipa Payload
+      - name: Package Bluetooth Classic variant
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          p = Path("Payload/SmartRay.app/Info.plist")
+          with p.open("rb") as f: d = plistlib.load(f)
+          d["UIBackgroundModes"] = ["processing", "external-accessory"]
+          d["UISupportedExternalAccessoryProtocols"] = ["com.meta.ar.wearable"]
+          d.pop("NSLocalNetworkUsageDescription", None)
+          d.pop("NSBonjourServices", None)
+          d["CFBundleDisplayName"] = "SmartRay BT"
+          with p.open("wb") as f: plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+          PY
+          zip -qry SmartRay-Bluetooth-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SmartRay-Bluetooth-unsigned-ipa
+          path: SmartRay-Bluetooth-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: SmartRay-unsigned-ipa
