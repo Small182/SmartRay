@@ -1,0 +1,35 @@
+name: SmartRay
+options:
+  deploymentTarget:
+    iOS: "17.2"
+packages:
+  MetaWearables:
+    url: https://github.com/meta/meta-wearables-dat-ios
+    exactVersion: 1.1.0
+targets:
+  SmartRay:
+    type: application
+    platform: iOS
+    sources:
+      - path: SmartRay
+        excludes: [Info.plist, SmartRay.entitlements]
+    dependencies:
+      - package: MetaWearables
+        product: MWDATCore
+      - package: MetaWearables
+        product: MWDATCamera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.small182.smartray
+        INFOPLIST_FILE: SmartRay/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: 1
+        CODE_SIGN_ENTITLEMENTS: SmartRay/SmartRay.entitlements
+schemes:
+  SmartRay:
+    build:
+      targets:
+        SmartRay: all
