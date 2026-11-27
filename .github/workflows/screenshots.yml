@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/screenshots.yml'
+      - 'SmartRay/**'
+      - 'project.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,6 +33,7 @@ jobs:
       - name: Capture screens
         run: |
           mkdir -p screenshots
+          # Screenshot mode skips Meta SDK configuration on purpose.
           xcrun simctl status_bar "$DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           xcrun simctl ui "$DEVICE" appearance light
           xcrun simctl install "$DEVICE" build-sim/Build/Products/Debug-iphonesimulator/SmartRay.app

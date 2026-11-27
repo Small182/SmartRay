@@ -8,19 +8,8 @@ import AVFoundation
 
 @main
 struct SmartRayApp: App {
-    private let setupError: String?
-    init() {
-        do { try Wearables.configure(); setupError = nil }
-        catch { setupError = error.localizedDescription }
-    }
     var body: some Scene {
-        WindowGroup {
-            if let setupError {
-                ContentUnavailableView("Помилка SDK", systemImage: "exclamationmark.triangle", description: Text(setupError))
-            } else {
-                Dashboard()
-            }
-        }
+        WindowGroup { Dashboard() }
     }
 }
 
@@ -58,8 +47,32 @@ final class GlassesModel: ObservableObject {
         utterance.voice = AVSpeechSynthesisVoice(language: voiceLanguage)
         speaker.speak(utterance)
     }
-    private let wearables = Wearables.shared
-    private lazy var selector = AutoDeviceSelector(wearables: wearables)
+    @Published private(set) var sdkReady = false
+    @Published private(set) var sdkError: String?
+    private var wearables: WearablesInterface?
+    private var selector: AutoDeviceSelector?
+
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--screenshot") { return }
+        #endif
+        configureSDK()
+    }
+
+    func configureSDK() {
+        guard !sdkReady else { return }
+        do {
+            try Wearables.configure()
+            let instance = Wearables.shared
+            wearables = instance
+            selector = AutoDeviceSelector(wearables: instance)
+            sdkError = nil
+            sdkReady = true
+        } catch {
+            sdkError = "\(error.localizedDescription) — \(String(reflecting: error))"
+            NSLog("SmartRay DAT initialization: %@", sdkError ?? "")
+        }
+    }
     private var session: DeviceSession?
     private var camera: MWDATCamera.Camera?
     private let sessionTokens = ListenerTokenBag()
@@ -99,24 +112,29 @@ final class GlassesModel: ObservableObject {
     #endif
 
     func monitorRegistration() async {
+        guard let wearables else { return }
         for await state in wearables.registrationStateStream() {
             registered = state == .registered
         }
     }
     func monitorDevices() async {
+        guard let selector else { return }
         for await id in selector.activeDeviceStream() { available = id != nil }
     }
     func register() async {
+        if !sdkReady { configureSDK() }
+        guard let wearables else { message = sdkError ?? "Meta SDK недоступний."; return }
         do { try await wearables.startRegistration() }
         catch { message = error.localizedDescription }
     }
     func handle(_ url: URL) async {
         guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "metaWearablesAction" }) == true else { return }
+        guard let wearables else { return }
         do { _ = try await wearables.handleUrl(url) }
         catch { message = error.localizedDescription }
     }
     func connect() {
-        guard registered, session == nil else { return }
+        guard let wearables, let selector, registered, session == nil else { return }
         let id = UUID(); sessionID = id
         do {
             let newSession = try wearables.createSession(deviceSelector: selector)
@@ -152,7 +170,7 @@ final class GlassesModel: ObservableObject {
     }
     func resume() { session?.resume() }
     func startCamera() async {
-        guard let session, sessionState == .started, camera == nil, !requestingCamera else { return }
+        guard let wearables, let session, sessionState == .started, camera == nil, !requestingCamera else { return }
         requestingCamera = true
         defer { requestingCamera = false }
         let id = sessionID

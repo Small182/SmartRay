@@ -11,9 +11,10 @@
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleTypeRole</key><string>Editor</string><key>CFBundleURLSchemes</key><array><string>smartray</string></array></dict></array>
-<key>MWDAT</key><dict><key>AppLinkURLScheme</key><string>smartray://</string><key>MetaAppID</key><string>0</string></dict>
+<key>MWDAT</key><dict><key>AppLinkURLScheme</key><string>smartray://</string><key>MetaAppID</key><string>0</string><key>ClientToken</key><string>$(CLIENT_TOKEN)</string><key>TeamID</key><string>$(DEVELOPMENT_TEAM)</string></dict>
 <key>UIBackgroundModes</key><array><string>bluetooth-central</string><string>bluetooth-peripheral</string><string>processing</string></array>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Підключення окулярів Ray-Ban Meta.</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>Підключення окулярів Ray-Ban Meta.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Отримання відео з окулярів через Wi-Fi.</string>
 <key>NSBonjourServices</key><array><string>_bonjour._tcp</string></array>
 <key>NSPhotoLibraryAddUsageDescription</key><string>Збереження фотографій з окулярів.</string>

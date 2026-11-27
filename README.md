@@ -29,3 +29,7 @@ CI пакує також SmartRay-Bluetooth-unsigned.ipa з тієї ж непі
 ## 0.2.0 — Apple-style interface
 
 Four native tabs, automatic/light/dark themes, camera preview and quick actions, local assistant with spoken results, on-device gallery with saved photos and analysis history. The assistant is still local OCR/classification, not conversational AI. Voice questions, Siri, video and cloud AI are not yet implemented. Simulator screenshot states use sample data and do not prove device connectivity.
+
+## 0.2.1
+
+SDK initialization failure no longer blocks the interface. Offline photo analysis, gallery and settings remain available; SDK diagnostics and retry are shown in the app. Debug screenshot mode skips SDK initialization and uses explicitly simulated data. Device connection itself remains unverified.

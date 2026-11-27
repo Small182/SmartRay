@@ -62,8 +62,8 @@ struct Dashboard: View {
         }
         .tint(rayBlue)
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
-        .task { if screenshotMode == nil { await model.monitorRegistration() } }
-        .task { if screenshotMode == nil { await model.monitorDevices() } }
+        .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorRegistration() } }
+        .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorDevices() } }
         .onOpenURL { url in Task { await model.handle(url) } }
         .onAppear {
             #if DEBUG
@@ -129,6 +129,7 @@ struct Dashboard: View {
         if model.sessionState == .paused { return "На паузі" }
         if model.sessionState == .starting { return "Підключення…" }
         if model.sessionState == .stopping { return "Відключення…" }
+        if model.sdkError != nil { return "SDK недоступний" }
         return model.available ? "Готові до підключення" : "Окуляри не підключені"
     }
 
@@ -149,7 +150,11 @@ struct Dashboard: View {
                         Image(systemName: "eyeglasses").font(.system(size: 60, weight: .light)).foregroundStyle(rayBlue)
                             .accessibilityHidden(true)
                     }
-                    if !model.registered {
+                    if let error = model.sdkError {
+                        Label("Локальний режим доступний. Підключення окулярів тимчасово недоступне.", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
+                        primary("Повторити ініціалізацію", icon: "arrow.clockwise") { model.configureSDK() }
+                        Button("Деталі помилки") { model.message = error }.font(.footnote)
+                    } else if !model.registered {
                         primary("Налаштувати окуляри", icon: "link") { Task { await model.register() } }
                     } else if connected {
                         Button("Відключити", systemImage: "link.badge.minus") { model.disconnect() }.buttonStyle(.bordered)
@@ -285,6 +290,11 @@ struct Dashboard: View {
                 LabeledContent("Модель", value: "Ray-Ban Meta")
                 LabeledContent("Стан", value: status)
                 LabeledContent("Meta AI", value: model.registered ? "Підключено" : "Не зареєстровано")
+                if let error = model.sdkError {
+                    LabeledContent("Meta SDK", value: "Недоступний")
+                    Text(error).font(.footnote).textSelection(.enabled)
+                    Button("Повторити ініціалізацію") { model.configureSDK() }
+                }
                 if !model.registered { Button("Зареєструвати в Meta AI") { Task { await model.register() } } }
             }
             Section("Асистент") {
