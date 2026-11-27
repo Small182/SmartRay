@@ -47,6 +47,34 @@ final class GlassesModel: ObservableObject {
     private var cameraID = UUID()
     private var photoID = UUID()
 
+    #if DEBUG
+    func prepareScreenshot(_ state: String) {
+        registered = state != "home"
+        available = registered
+        sessionState = registered ? .started : .idle
+        if state == "camera" || state == "analysis" {
+            streamState = .streaming
+            frame = UIGraphicsImageRenderer(size: CGSize(width: 504, height: 896)).image { ctx in
+                UIColor(red: 0.10, green: 0.19, blue: 0.25, alpha: 1).setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 504, height: 896))
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 30, weight: .semibold),
+                    .foregroundColor: UIColor.white,
+                    .paragraphStyle: paragraph
+                ]
+                ("ТЕСТОВИЙ КАДР\nSmartRay" as NSString).draw(in: CGRect(x: 30, y: 365, width: 444, height: 140), withAttributes: attributes)
+            }
+        }
+        if state == "analysis" {
+            frame = nil
+            streamState = .stopped
+            analysis = "Текст: SmartRay — тестовий кадр\nОб’єкти (EN): test image"
+        }
+    }
+    #endif
+
     func monitorRegistration() async {
         for await state in wearables.registrationStateStream() {
             registered = state == .registered
@@ -218,6 +246,13 @@ struct Dashboard: View {
     @State private var showPermission = false
     @State private var testImage: UIImage?
     @State private var showPicker = false
+    private var screenshotMode: String? {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "--screenshot"), args.indices.contains(i + 1) { return args[i + 1] }
+        #endif
+        return nil
+    }
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -283,8 +318,17 @@ struct Dashboard: View {
             }
             .navigationTitle("SmartRay")
             .buttonStyle(.bordered)
-            .task { await model.monitorRegistration() }
-            .task { await model.monitorDevices() }
+            .task { if screenshotMode == nil { await model.monitorRegistration() } }
+            .task { if screenshotMode == nil { await model.monitorDevices() } }
+            .onAppear {
+                #if DEBUG
+                if let state = screenshotMode {
+                    model.prepareScreenshot(state)
+                    if state == "permission" { showPermission = true }
+                    if state == "picker" { showPicker = true }
+                }
+                #endif
+            }
             .onOpenURL { url in Task { await model.handle(url) } }
             .confirmationDialog("Доступ до камери може відкрити Meta AI", isPresented: $showPermission) {
                 Button("Продовжити") { Task { await model.startCamera() } }
