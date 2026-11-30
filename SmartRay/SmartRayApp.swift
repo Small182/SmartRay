@@ -39,6 +39,7 @@ final class GlassesModel: ObservableObject {
     @Published var captureStatus = ""
     @Published var captureProgress: Double?
     @Published var lastCaptureTime = ""
+    @Published var lastTransferSpeed = "—"
     @AppStorage("photoPreset") var photoPreset = "balanced"
     private var sharedCamera: MWDATCamera.Camera?
     private var stillCamera: MWDATCamera.Camera?
@@ -47,6 +48,7 @@ final class GlassesModel: ObservableObject {
     private var stillResult: Result<Data, Error>?
     private let stillTokens = ListenerTokenBag()
     private var geminiPlayer: AVAudioPlayer?
+    private let captureCue = RayCaptureCue()
     private var voiceTask: Task<Void, Never>?
     @AppStorage("liveVoice") var resultVoice = "Kore"
     @Published var registered = false
@@ -419,9 +421,10 @@ final class GlassesModel: ObservableObject {
         recordingSince = Date()
         recordingAudio = false; audioStatus = recordAudio ? "Підключення мікрофона…" : "Без звуку"
         let id = UUID(); recordingID = id
-        if captureSounds { AudioServicesPlaySystemSound(1117) }
+        if captureSounds { captureCue.play(.videoStart) }
         if recordAudio {
             Task {
+                if captureSounds { try? await Task.sleep(for: .milliseconds(260)) }
                 let allowed = await AVAudioApplication.requestRecordPermission()
                 guard recordingID == id, recordingSince != nil else { return }
                 if allowed {
@@ -437,7 +440,7 @@ final class GlassesModel: ObservableObject {
         let hadAudio = recordingAudio
         recorder.stopAudio(); recordingAudio = false
         if !previewEnabled && camera != nil && streamState == .streaming { stopCamera() }
-        if captureSounds { AudioServicesPlaySystemSound(1118) }
+        if captureSounds { captureCue.play(.videoStop) }
         Task {
             defer { finishingVideo = false }
             do {
@@ -489,6 +492,10 @@ final class GlassesModel: ObservableObject {
         captureStatus = "Підготовка камери…"; captureProgress = nil
         let requestedAt = Date()
         var shutterAt: Date?
+        var firstTransferAt: Date?
+        var firstTransferBytes: Double = 0
+        var lastTransferAt: Date?
+        var lastTransferBytes: Double = 0
         let preset = forAnalysis ? "balanced" : photoPreset
         let id = sessionID
         let token = UUID(); stillID = token; stillResult = nil
@@ -544,6 +551,8 @@ final class GlassesModel: ObservableObject {
             Task { @MainActor in
                 guard let self, self.stillID == token, self.stillResult == nil else { return }
                 self.captureStatus = "Передавання фото…"
+                if firstTransferAt == nil { firstTransferAt = Date(); firstTransferBytes = received }
+                lastTransferAt = Date(); lastTransferBytes = received
                 if total > 0 { self.captureProgress = min(1, max(0, received / total)) }
             }
         }.store(in: stillTokens)
@@ -560,7 +569,7 @@ final class GlassesModel: ObservableObject {
                     case "fast": photo.capturePhoto(resolution: .medium, quality: .low)
                     default: photo.capturePhoto(resolution: .large, quality: .medium)
                     }
-                    if self.captureSounds { AudioServicesPlaySystemSound(1108) }
+                    if self.captureSounds { self.captureCue.play(.photo) }
                 }
             }
         }.store(in: stillTokens)
@@ -574,6 +583,11 @@ final class GlassesModel: ObservableObject {
                 let elapsed = Date().timeIntervalSince(requestedAt)
                 let setup = shutterAt?.timeIntervalSince(requestedAt) ?? 0
                 lastCaptureTime = String(format: "%.1f с · підготовка %.1f с · %.2f МБ", elapsed, setup, Double(data.count) / 1_000_000)
+                if let first = firstTransferAt, let last = lastTransferAt, last.timeIntervalSince(first) > 0, lastTransferBytes > firstTransferBytes {
+                    let seconds = last.timeIntervalSince(first)
+                    let speed = (lastTransferBytes - firstTransferBytes) / seconds / 1_000_000
+                    lastTransferSpeed = String(format: "%.2f МБ/с · %.1f с", speed, seconds)
+                } else { lastTransferSpeed = "Недостатньо даних" }
                 return data
             }
             try await Task.sleep(for: .milliseconds(100))

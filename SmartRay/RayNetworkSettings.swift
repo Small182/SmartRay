@@ -34,6 +34,7 @@ struct RayNetworkSettings: View {
                 LabeledContent("Сесія Meta", value: model.sessionState == .started ? "Активна" : "Не активна")
                 LabeledContent("Wi-Fi окулярів", value: "Не підтверджено SDK")
                 LabeledContent("Камера", value: cameraStatus)
+                LabeledContent("Швидкість передачі", value: model.lastTransferSpeed)
                 LabeledContent("Останнє фото", value: model.lastCaptureTime.isEmpty ? "—" : model.lastCaptureTime)
                 Text("Активний відеопотік підтверджує отримання кадрів, але не визначає транспорт передачі. Окремий стан Wi-Fi окулярів не доступний у поточній інтеграції SDK.").font(.footnote).foregroundStyle(.secondary)
             }
@@ -70,7 +71,9 @@ struct RayNetworkSettings: View {
         }
         wifiStatus = path.usesInterfaceType(.wifi) ? "Активний" : "Не використовується"
         pathStatus = path.status != .satisfied ? "Недоступний" : path.usesInterfaceType(.wifi) ? "Wi-Fi" : path.usesInterfaceType(.cellular) ? "Мобільна мережа" : "Інший"
-        let network = await NEHotspotNetwork.fetchCurrent()
+        let network: NEHotspotNetwork? = await withCheckedContinuation { continuation in
+            NEHotspotNetwork.fetchCurrent { network in continuation.resume(returning: network) }
+        }
         ssid = network?.ssid ?? "Не доступно"
         internetStatus = "Перевірка…"
         do {
