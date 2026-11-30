@@ -103,6 +103,52 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var voice = "Kore"
     private var useWake = false
     private var previewOnly = false
+    @Published private(set) var speaking = false
+    @Published private(set) var speechPaused = false
+    private var liveSpeechBuffers = 0
+    private var liveSpeechEpoch = UUID()
+    private var discardLiveAudio = false
+
+    func toggleSpeechPause() {
+        guard speaking else { return }
+        speechPaused.toggle()
+        if speechPaused {
+            groqWAVPlayer?.pause()
+            if groqSpeaker.isSpeaking { groqSpeaker.pauseSpeaking(at: .immediate) }
+            player?.pause()
+        } else {
+            if let audio = groqWAVPlayer { audio.play() }
+            if groqSpeaker.isPaused { groqSpeaker.continueSpeaking() }
+            player?.play()
+        }
+    }
+    func stopSpeech() {
+        guard speaking else { return }
+        if usingGroq {
+            groqTask?.cancel()
+            groqWAVPlayer?.stop()
+            groqSpeaker.stopSpeaking(at: .immediate)
+        } else {
+            discardLiveAudio = true
+        }
+        resetSpeechPlayback()
+        status = "Рей слухає"
+    }
+    private func resetSpeechPlayback() {
+        liveSpeechEpoch = UUID()
+        liveSpeechBuffers = 0
+        speaking = false
+        speechPaused = false
+        player?.stop()
+        player?.play()
+    }
+    private func waitWhileSpeechPaused() async throws {
+        while speechPaused {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try Task.checkCancellation()
+    }
     private var pendingAudio = 0
     private var frameProvider: (() -> UIImage?)?
     private var generation = UUID()
@@ -265,7 +311,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { shutdown(); status = "Bluetooth-мікрофон відключено."; return }
             if let local { speechRequest?.append(local) }; return
         }
-        guard active, ready, !previewOnly, Date() >= mutedUntil else { return }
+        guard active, ready, !previewOnly, !speechPaused, Date() >= mutedUntil else { return }
         guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else {
             shutdown(); status = "Bluetooth-мікрофон відключено."; return
         }
@@ -335,7 +381,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     }
                     if let server = json["serverContent"] as? [String: Any] {
                         if server["interrupted"] as? Bool == true {
-                            self.player?.stop(); self.player?.play()
+                            self.resetSpeechPlayback()
+                            self.discardLiveAudio = false
                             self.outputID = nil
                         }
                         if let tr = server["inputTranscription"] as? [String: Any], let str = tr["text"] as? String {
@@ -361,8 +408,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         }
                         let turn = server["modelTurn"] as? [String: Any]
                         for part in turn?["parts"] as? [[String: Any]] ?? [] {
-                            if let inline = part["inlineData"] as? [String: Any], let mime = inline["mimeType"] as? String, mime.hasPrefix("audio/pcm"), let raw = inline["data"] as? String, let pcm = Data(base64Encoded: raw) { self.play(pcm); self.lastActivity = Date(); self.status = "Рей відповідає" }
+                            if let inline = part["inlineData"] as? [String: Any], let mime = inline["mimeType"] as? String, mime.hasPrefix("audio/pcm"), let raw = inline["data"] as? String, let pcm = Data(base64Encoded: raw) { if !self.discardLiveAudio { self.play(pcm, speech: true); self.lastActivity = Date(); self.status = "Рей відповідає" } }
                         }
+                        if server["turnComplete"] as? Bool == true { self.discardLiveAudio = false }
                     }
                 } catch {
                     guard let self, self.socket === ws else { return }
@@ -392,7 +440,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         framesTask?.cancel(); framesTask = nil
         receiveTask = nil
-        player?.stop(); player?.play()
+        resetSpeechPlayback(); discardLiveAudio = false
         usingGroq = true
         allowGroqFallback = false
         openGroq()
@@ -469,6 +517,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 }
                 self.status = "Рей відповідає · Groq"
+                self.speaking = true
+                self.speechPaused = false
+                defer { if self.generation == id { self.speaking = false; self.speechPaused = false } }
                 try await self.speakGroqReply(answer, generation: id)
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
@@ -512,6 +563,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 let next = chunks[index + 1]
                 pending = Task { try await RaySpeech.audio(text: next, geminiVoice: selectedVoice) }
             }
+            try await waitWhileSpeechPaused()
             if let data {
                 do {
                     try await playGroqAudio(data)
@@ -526,7 +578,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
             groqSpeaker.speak(utterance)
             try await Task.sleep(for: .milliseconds(250))
-            while groqSpeaker.isSpeaking { try await Task.sleep(for: .milliseconds(50)) }
+            while groqSpeaker.isSpeaking || speechPaused { try await Task.sleep(for: .milliseconds(50)) }
             status = "Рей відповідає · Groq"
         }
     }
@@ -543,9 +595,10 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         guard audio.prepareToPlay(), audio.play() else {
             throw RayGemini.failure("Не вдалося відтворити WAV.")
         }
-        let deadline = Date().addingTimeInterval(audio.duration + 5)
-        while audio.isPlaying {
+        var deadline = Date().addingTimeInterval(audio.duration + 5)
+        while audio.isPlaying || speechPaused {
             try Task.checkCancellation()
+            if speechPaused { deadline = Date().addingTimeInterval(audio.duration + 5) }
             guard Date() < deadline else { throw RayGemini.failure("Відтворення перервано.") }
             try await Task.sleep(for: .milliseconds(30))
         }
@@ -554,20 +607,33 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         let data = try JSONSerialization.data(withJSONObject: object)
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
-    private func play(_ data: Data) {
+    private func play(_ data: Data, speech: Bool = false) {
         let count = data.count / 2
         guard count > 0, let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1), let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)), let channel = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = AVAudioFrameCount(count)
         data.withUnsafeBytes { raw in
             for i in 0..<count { let value = raw.loadUnaligned(fromByteOffset: i*2, as: Int16.self); channel[i] = Float(Int16(littleEndian: value)) / 32768 }
         }
-        player?.scheduleBuffer(buffer)
-        if player?.isPlaying == false { player?.play() }
+        guard let player else { return }
+        if speech {
+            speaking = true
+            liveSpeechBuffers += 1
+            let epoch = liveSpeechEpoch
+            player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.liveSpeechEpoch == epoch else { return }
+                    self.liveSpeechBuffers = max(0, self.liveSpeechBuffers - 1)
+                    if self.liveSpeechBuffers == 0 && !self.speechPaused { self.speaking = false }
+                }
+            }
+        } else { player.scheduleBuffer(buffer) }
+        if !speechPaused && !player.isPlaying { player.play() }
     }
     private func endSession() {
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
         groqWAVPlayer?.stop(); groqWAVPlayer = nil
+        resetSpeechPlayback(); discardLiveAudio = false
         groqPlaybackID = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         ready = false; active = false
@@ -582,6 +648,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
         groqWAVPlayer?.stop(); groqWAVPlayer = nil
+        resetSpeechPlayback(); discardLiveAudio = false
         groqPlaybackID = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         serviceName = ""
