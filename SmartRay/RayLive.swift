@@ -15,6 +15,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published var active = false
     @Published private(set) var starting = false
     var isReady: Bool { active && ready && !previewOnly }
+    var canSendText: Bool { isReady && (!usingGroq || !groqBusy) }
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
@@ -161,7 +162,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var groqPreRoll = Data()
     private var groqSilentBytes = 0
     private var groqVoicedBytes = 0
-    private var groqBusy = false
+    @Published private var groqBusy = false
     @Published private(set) var serviceName = ""
 
     func startConversation(model: String, voice: String, frame: @escaping () -> UIImage?) async {
@@ -339,7 +340,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             var setup: [String: Any] = [
                 "model": "models/" + liveModel,
                 "generationConfig": ["responseModalities": ["AUDIO"], "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]],
-                "systemInstruction": ["parts": [["text": "Ти Рей, українськомовна помічниця. Відповідай стисло. Аналізуй кадри лише у контексті запиту. " + RayContext.instruction()]]],
+                "systemInstruction": ["parts": [["text": RayReply.style + " Аналізуй кадри лише у контексті запиту. " + RayContext.instruction()]]],
                 "inputAudioTranscription": [:], "outputAudioTranscription": [:]
             ]
             if RayContext.searchEnabled && !previewOnly { setup["tools"] = [["googleSearch": [String: Any]()]] }
@@ -509,7 +510,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     else if ["почни запис відео", "запиши відео"].contains(command) { self.onVideoCommand?(); return }
                     else {
                         self.status = "Рей думає · Groq"
-                        let image = self.frameProvider?()
+                        let image = RayGroq.refersToImage(question) ? self.frameProvider?() : nil
                         answer = try await RayGroq.answer(prompt: question, image: image, history: history)
                     }
                     try Task.checkCancellation()
@@ -520,7 +521,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 self.speaking = true
                 self.speechPaused = false
                 defer { if self.generation == id { self.speaking = false; self.speechPaused = false } }
-                try await self.speakGroqReply(answer, generation: id)
+                try await self.speakGroqReply(RayReply.spoken(answer), generation: id)
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
                 guard self.generation == id else { return }

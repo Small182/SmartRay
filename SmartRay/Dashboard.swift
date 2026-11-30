@@ -85,6 +85,8 @@ struct Dashboard: View {
     @AppStorage("supertonicVoice") private var supertonicVoice = "F1"
     @State private var downloadingVoice = false
     @State private var voiceDownloadStatus = ""
+    @State private var tavilyKey = ""
+    @State private var tavilyStatus = ""
     @State private var groqKey = ""
     @State private var groqStatus = ""
     @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
@@ -159,6 +161,7 @@ struct Dashboard: View {
         .onAppear {
             apiKey = RayGemini.key() ?? ""
             azureKey = RayAzureVoice.key() ?? ""
+            tavilyKey = RayTavily.key() ?? ""
             groqKey = RayGroq.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
@@ -541,97 +544,130 @@ struct Dashboard: View {
     }
 
     private var chat: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            VStack(spacing: 20) {
-                VStack(spacing: 16) {
-                    ZStack {
-                        Circle().fill(rayBlue.opacity(0.10)).frame(width: 156, height: 156)
-                        Circle().fill(rayBlue.opacity(0.15)).frame(width: 130, height: 130)
-                        Circle().fill(LinearGradient(colors: [.cyan, rayBlue, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 104, height: 104)
-                        if live.starting || (live.active && !live.isReady) {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: live.active ? "waveform" : "mic")
-                                .font(.system(size: 40, weight: .light)).foregroundStyle(.white)
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Button {
+                    if live.active || live.starting || live.armed { chatStartTask?.cancel(); live.shutdown() }
+                    else { startChat() }
+                } label: {
+                    Image(systemName: live.active || live.starting || live.armed ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                        .background(rayBlue, in: Circle())
+                }.buttonStyle(.plain)
+                    .disabled(model.recordingSince != nil || model.finishingVideo)
+                    .accessibilityLabel(live.active ? "Завершити розмову" : "Почати розмову")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Рей").font(.headline)
+                    Text(live.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                if live.speaking {
+                    Button { live.toggleSpeechPause() } label: {
+                        Image(systemName: live.speechPaused ? "play.fill" : "pause.fill")
+                            .frame(width: 36, height: 40)
+                    }.accessibilityLabel(live.speechPaused ? "Продовжити" : "Пауза")
+                    Button { live.stopSpeech() } label: {
+                        Image(systemName: "speaker.slash.fill").frame(width: 36, height: 40)
+                    }.accessibilityLabel("Зупинити голос")
+                }
+                Button { liveVision.toggle() } label: {
+                    Image(systemName: liveVision ? "video.fill" : "video.slash")
+                        .foregroundStyle(liveVision ? rayBlue : Color.secondary)
+                        .frame(width: 36, height: 40)
+                }.disabled(!connected).accessibilityLabel(liveVision ? "Вимкнути камеру в чаті" : "Увімкнути камеру в чаті")
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.regularMaterial)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        if live.messages.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "waveform").font(.system(size: 34, weight: .light)).foregroundStyle(rayBlue)
+                                Text("Чим можу допомогти?").font(.title3.weight(.semibold))
+                                Text("Говори або напиши запитання.").font(.subheadline).foregroundStyle(.secondary)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 40)
                         }
-                    }
-                    Text("Рей").font(.title2.bold())
-                    if !live.serviceName.isEmpty { Text(live.serviceName).font(.caption).foregroundStyle(.secondary) }
-                    Text(live.status).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if live.speaking {
-                        HStack(spacing: 16) {
-                            Button { live.toggleSpeechPause() } label: {
-                                Label(live.speechPaused ? "Продовжити" : "Пауза", systemImage: live.speechPaused ? "play.fill" : "pause.fill")
-                            }
-                            Button { live.stopSpeech() } label: {
-                                Label("Зупинити голос", systemImage: "stop.fill")
-                            }
-                        }.buttonStyle(.bordered)
-                    }
-                    if live.active || live.starting || live.armed {
-                        primary("Завершити розмову", icon: "stop.circle") { chatStartTask?.cancel(); live.shutdown() }
-                    } else {
-                        primary("Почати розмову", icon: "mic") { startChat() }
-                            .disabled(model.recordingSince != nil || model.finishingVideo)
-                    }
-                    Toggle("Камера в чаті", isOn: $liveVision)
-                        .disabled(!connected)
-                }.frame(maxWidth: .infinity).rayCard()
-                if !live.messages.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
                         ForEach(live.messages) { message in
                             HStack(alignment: .top) {
-                                if message.user { Spacer(minLength: 36) }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(message.user ? "Ви" : "Рей")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(message.user ? Color.white.opacity(0.85) : Color.secondary)
-                                    Text(message.text).textSelection(.enabled)
-                                        .foregroundStyle(message.user ? Color.white : Color.primary)
+                                if message.user { Spacer(minLength: 44) }
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if message.user {
+                                        Text(message.text).textSelection(.enabled)
+                                    } else {
+                                        chatReply(message.text)
+                                    }
                                 }
-                                .padding(12)
-                                .background(message.user ? rayBlue : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                                if !message.user { Spacer(minLength: 36) }
+                                .padding(message.user ? 12 : 2)
+                                .background(message.user ? Color(uiColor: .secondarySystemGroupedBackground) : Color.clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                if !message.user { Spacer(minLength: 16) }
                             }.id(message.id)
                             .contextMenu {
                                 Button("Видалити", systemImage: "trash", role: .destructive) { live.deleteMessage(message.id) }
                             }
                         }
-                    }
+                        Color.clear.frame(height: 1).id("chat-bottom")
+                    }.padding(.horizontal, 16).padding(.vertical, 14)
                 }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Текстове запитання").font(.headline)
-                    TextField("Запитай Рей", text: $question)
-                        .textFieldStyle(.roundedBorder).focused($keyboardFocused).submitLabel(.send)
-                        .onSubmit { sendChatText() }
-                    Button("Надіслати", systemImage: "paperplane") { sendChatText() }
-                        .disabled(!live.isReady || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.rayCard()
-            }.padding(20)
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: live.messages) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                .onChange(of: keyboardFocused) { _, focused in
+                    if focused { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("chat-bottom", anchor: .bottom) } }
+                }
+                .onAppear { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+            }
         }
-        .onChange(of: live.messages) { _, messages in
-            if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Запитай Рей…", text: $question, axis: .vertical)
+                    .lineLimit(1...5)
+                    .focused($keyboardFocused)
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                Button { sendChatText() } label: {
+                    Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                        .background(live.canSendText && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? rayBlue : Color.gray.opacity(0.5), in: Circle())
+                }.buttonStyle(.plain)
+                    .disabled(!live.canSendText || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Надіслати")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.regularMaterial)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
-        .scrollDismissesKeyboard(.interactively)
+        .background(Color(uiColor: .systemBackground))
+        .toolbar(keyboardFocused ? .hidden : .visible, for: .tabBar)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Очистити чат", systemImage: "trash") { confirmClearChat = true }.disabled(live.messages.isEmpty)
             }
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Готово") { keyboardFocused = false }
-            }
         }
+    }
+
+    @ViewBuilder private func chatReply(_ value: String) -> some View {
+        let parts = value.components(separatedBy: "\n\nДжерела:\n")
+        let answer = parts.first ?? value
+        Text((try? AttributedString(markdown: answer, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(answer))
+            .textSelection(.enabled)
+        if parts.count > 1 {
+            DisclosureGroup("Джерела") {
+                let lines = parts[1].components(separatedBy: "\n")
+                ForEach(Array(lines.indices.filter { lines[$0].hasPrefix("https://") || lines[$0].hasPrefix("http://") }), id: \.self) { index in
+                    if let url = URL(string: lines[index]) {
+                        Link(index > 0 ? lines[index-1] : (url.host ?? "Джерело"), destination: url)
+                            .font(.caption).padding(.vertical, 4)
+                    }
+                }
+            }.font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private func sendChatText() {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, live.isReady else { return }
-        question = ""; keyboardFocused = false
+        guard !prompt.isEmpty, live.canSendText else { return }
+        question = ""
         Task { await live.sendText(prompt) }
     }
 
@@ -888,6 +924,16 @@ struct Dashboard: View {
         Form {
             Section("Інтернет та місцезнаходження") {
                 Toggle("Пошук в інтернеті", isOn: $webSearch)
+                if webSearch {
+                    SecureField("Ключ Tavily (необов’язково)", text: $tavilyKey)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Зберегти ключ Tavily") {
+                        tavilyStatus = RayTavily.store(tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Збережено" : "Помилка Keychain"
+                    }
+                    if !tavilyStatus.isEmpty { Text(tavilyStatus).font(.caption) }
+                    Link("Отримати безкоштовний ключ", destination: URL(string: "https://app.tavily.com")!)
+                    Text("Tavily: 1000 безкоштовних кредитів щомісяця. Використовується для актуальних запитів Groq; пошуковий запит передається Tavily. Без ключа працює резервний пошук Groq.").font(.footnote).foregroundStyle(.secondary)
+                }
                 Toggle("Дозволити визначення міста", isOn: $shareCity)
                 if shareCity {
                     LabeledContent("Місто", value: location.status)
