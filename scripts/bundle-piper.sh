@@ -11,5 +11,6 @@ test -s "$tmp/$name/tokens.txt"
 mkdir -p "$app/PiperUK"
 cp -R "$tmp/$name/." "$app/PiperUK/"
 curl --fail --location --retry 3 -o "$app/PiperUK/PIPER-MODEL-CARD.txt" https://huggingface.co/rhasspy/piper-voices/resolve/main/uk/uk_UA/ukrainian_tts/medium/MODEL_CARD
-curl --fail --location --retry 3 -o "$app/PiperUK/PIPER-LICENSE.txt" https://huggingface.co/rhasspy/piper-voices/resolve/main/LICENSE
+curl --fail --location --retry 3 -o "$app/PiperUK/PIPER-REPOSITORY-README.md" https://huggingface.co/rhasspy/piper-voices/resolve/main/README.md
+printf '%s\n' 'Voice model repository declares MIT; the model card declares CC0 for its training dataset.' 'https://huggingface.co/rhasspy/piper-voices' 'https://creativecommons.org/publicdomain/zero/1.0/' > "$app/PiperUK/PIPER-LICENSE-NOTICE.txt"
 curl --fail --location --retry 3 -o "$app/PiperUK/SHERPA-LICENSE.txt" https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.8/LICENSE
