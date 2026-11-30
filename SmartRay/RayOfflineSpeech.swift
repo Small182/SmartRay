@@ -86,7 +86,8 @@ actor RaySupertonic {
         guard let engine else { throw RayError.failure("Supertonic недоступний.") }
         let voice = Voice(rawValue: UserDefaults.standard.string(forKey: "supertonicVoice") ?? "F1") ?? .female1
         let lang: SynthesisLanguage = RaySpeech.language == "en-US" ? .english : .ukrainian
-        let audio = try await engine.synthesize(text, in: lang, with: voice, options: SynthesisOptions(quality: .balanced))
+        let spokenText = RaySpeech.language == "uk-UA" ? RayUkrainianStress.apply(text) : text
+        let audio = try await engine.synthesize(spokenText, in: lang, with: voice, options: SynthesisOptions(quality: .balanced))
         try Task.checkCancellation()
         guard !audio.samples.isEmpty else { throw RayError.failure("Supertonic не повернув звук.") }
         return audio.wavData

@@ -47,3 +47,19 @@ assert old in s
 local = "onnxruntime.zip" if (root/"onnxruntime.zip").is_file() else "onnxruntime.xcframework"
 p.write_text(s.replace(old, 'path: "'+local+'"'))
 PY
+
+# Only send combining acute accents if the downloaded voice model can encode them.
+python3 - "$root" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])/"Sources/Supertonic/TextProcessor.swift"
+s = p.read_text()
+old = "let normalized = Self.normalize(text)"
+new = """let normalized = String(String.UnicodeScalarView(Self.normalize(text).unicodeScalars.filter {
+            guard $0.value == 0x301 else { return true }
+            let i = Int($0.value)
+            return i < indexer.count && indexer[i] >= 0
+        }))"""
+assert old in s
+p.write_text(s.replace(old, new, 1))
+PY

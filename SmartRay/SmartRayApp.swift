@@ -43,6 +43,7 @@ final class GlassesModel: ObservableObject {
     @Published var lastCaptureTime = ""
     @Published var lastTransferSpeed = "—"
     @AppStorage("photoPreset") var photoPreset = "balanced"
+    @AppStorage("rayAIPhotoPreset") var aiPhotoPreset = "auto"
     private var sharedCamera: MWDATCamera.Camera?
     private var stillCamera: MWDATCamera.Camera?
     private var photoNeedsStop = false
@@ -540,7 +541,7 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     // Chat capture is transient: no Photo Library or local gallery write.
-    func captureForChat() async throws -> UIImage {
+    func captureForChat(prompt: String = "") async throws -> UIImage {
         if sessionState != .started {
             if session == nil { connect() }
             for _ in 0..<40 {
@@ -552,14 +553,16 @@ final class GlassesModel: ObservableObject {
         guard sessionState == .started else { throw RayError.failure("Не вдалося підключити окуляри. Перевірте з’єднання.") }
         // A chat request owns a single still capture, never a persistent preview.
         previewEnabled = false
-        let data = try await captureStill(forAnalysis: true)
+        let detail = ["прочитай","текст","напис","серій","номер","етикет","маркуван","дрібн","штрихкод","read","label"].contains { prompt.lowercased().contains($0) }
+        let selected = aiPhotoPreset == "auto" ? (detail ? "detail" : "fast") : aiPhotoPreset
+        let data = try await captureStill(forAnalysis: true, analysisPreset: selected)
         try await waitForPhotoStop()
         try Task.checkCancellation()
         defer { stillResult = nil }
         guard let image = UIImage(data: data) else { throw RayError.failure("Не вдалося прочитати знімок.") }
         return image
     }
-    private func captureStill(forAnalysis: Bool = false) async throws -> Data {
+    private func captureStill(forAnalysis: Bool = false, analysisPreset: String? = nil) async throws -> Data {
         guard let wearables, let session, sessionState == .started, !photoPending, !requestingCamera, recordingSince == nil else {
             throw RayError.failure("Камера зайнята або окуляри не підключені.")
         }
@@ -572,7 +575,8 @@ final class GlassesModel: ObservableObject {
         var lastTransferAt: Date?
         var lastTransferBytes: Double = 0
         var expectedTransferBytes: Double = 0
-        let preset = forAnalysis ? "balanced" : photoPreset
+        let selection = analysisPreset ?? aiPhotoPreset
+        let preset = forAnalysis ? (selection == "detail" ? "balanced" : selection == "fast" ? "aiFast" : "aiMedium") : photoPreset
         let id = sessionID
         let token = UUID(); stillID = token; stillResult = nil
         let resumePreview = previewEnabled
@@ -654,6 +658,8 @@ final class GlassesModel: ObservableObject {
                     switch preset {
                     case "full": photo.capturePhoto(resolution: .full, quality: .high)
                     case "fast": photo.capturePhoto(resolution: .medium, quality: .low)
+                    case "aiFast": photo.capturePhoto(resolution: .small, quality: .medium)
+                    case "aiMedium": photo.capturePhoto(resolution: .medium, quality: .medium)
                     default: photo.capturePhoto(resolution: .large, quality: .medium)
                     }
                     if self.captureSounds { self.captureCue.play(.photo) }

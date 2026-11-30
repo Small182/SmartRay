@@ -23,6 +23,10 @@ private final class RayCPUCancel: @unchecked Sendable {
     private static let revision = "d38d39f5972e27cd58023f9b1e9f994b0c85ca47"
     private static let textFile = "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
     private static let visionFile = "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf"
+    private static let largeText = "Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+    private static let largeVision = "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"
+    @Published private(set) var largeReady = [RayLocalAI.largeText, RayLocalAI.largeVision].allSatisfy { FileManager.default.fileExists(atPath: RayLocalAI.directory.appendingPathComponent($0).path) }
+    @Published private(set) var largeSelected = UserDefaults.standard.bool(forKey: "rayLargeAI")
     @Published private(set) var status = ""
     @Published private(set) var preparing = false
     @Published private(set) var generating = false
@@ -60,14 +64,16 @@ private final class RayCPUCancel: @unchecked Sendable {
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private func obtain(_ filename: String, digest: String) async throws {
+    private func obtain(_ filename: String, digest: String, large: Bool = false) async throws {
         let destination = Self.directory.appendingPathComponent(filename)
         if FileManager.default.fileExists(atPath: destination.path) {
             let existing = try await Task.detached(priority: .utility) { try Self.hash(destination) }.value
             if existing == digest { return }
             try FileManager.default.removeItem(at: destination)
         }
-        let url = URL(string: "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/\(Self.revision)/\(filename)")!
+        let repo = large ? "Qwen3-VL-4B-Instruct-GGUF" : "Qwen3-VL-2B-Instruct-GGUF"
+        let revision = large ? "1cd86afb9a95c410a6038ab3b40d8b578c892266" : Self.revision
+        let url = URL(string: "https://huggingface.co/Qwen/\(repo)/resolve/\(revision)/\(filename)")!
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 120
         config.timeoutIntervalForResource = 3600
@@ -133,6 +139,24 @@ private final class RayCPUCancel: @unchecked Sendable {
         } catch { status = error.localizedDescription }
     }
 
+    func installLargeModel() async {
+        guard ready, !preparing, !generating else { return }
+        preparing = true
+        defer { preparing = false }
+        do {
+            status = "Завантаження Qwen 4B · 2,5 ГБ…"
+            try await obtain(Self.largeText, digest: "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a", large: true)
+            status = "Завантаження модуля камери 4B…"
+            try await obtain(Self.largeVision, digest: "30ba2c7dd3127a4561b6cba9d13d0f711c91bdb38742e2f56d73c8cb596bd06d", large: true)
+            largeReady = true
+            status = "Qwen 4B готова. Вибери модель у параметрах."
+        } catch { status = error.localizedDescription }
+    }
+    func selectLarge(_ value: Bool) {
+        guard !preparing, !generating else { return }
+        largeSelected = value && largeReady
+        UserDefaults.standard.set(largeSelected, forKey: "rayLargeAI")
+    }
     func upgradeSpeech() async {
         guard ready, !preparing, !generating else { return }
         preparing = true
@@ -159,7 +183,8 @@ private final class RayCPUCancel: @unchecked Sendable {
             for key in ["rayCPUModelsReady", "rayWakeModelFolder", "raySpeechModelFolder", "raySpeechSmallFolder"] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
-            enhancedSpeech = false
+            enhancedSpeech = false; largeReady = false; largeSelected = false
+            UserDefaults.standard.removeObject(forKey: "rayLargeAI")
             status = "Моделі видалено"
         } catch { status = error.localizedDescription }
     }
@@ -204,8 +229,10 @@ private final class RayCPUCancel: @unchecked Sendable {
             guard let data = thumbnail.jpegData(compressionQuality: 0.88) else { throw RayError.failure("Не вдалося підготувати зображення.") }
             jpeg = data
         }
-        let model = Self.directory.appendingPathComponent(Self.textFile).path
-        let projector = Self.directory.appendingPathComponent(Self.visionFile).path
+        // Keep small model for routing; never load both models at once.
+        let large = largeSelected && largeReady && !routing && ProcessInfo.processInfo.physicalMemory >= 7_000_000_000
+        let model = Self.directory.appendingPathComponent(large ? Self.largeText : Self.textFile).path
+        let projector = Self.directory.appendingPathComponent(large ? Self.largeVision : Self.visionFile).path
         let flag = RayCPUCancel()
         let promptText = chat
         let imageData = jpeg ?? Data()

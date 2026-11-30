@@ -97,6 +97,7 @@ struct Dashboard: View {
     @State private var tavilyStatus = ""
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
+    @AppStorage("raySpeechStress") private var speechStress = true
     @AppStorage("liveConsent") private var liveConsent = false
     @State private var confirmLive = false
     @State private var wakeAfterConsent = false
@@ -179,7 +180,7 @@ struct Dashboard: View {
             live.onVideoCommand = { model.toggleVideo() }
             model.onTempleTouch = {
                 guard model.touchActivation, liveConsent, localAI.ready, model.recordingSince == nil, !model.finishingVideo else { return }
-                Task { await live.activateFromTemple(frame: { guard liveVision else { return nil }; return try await model.captureForChat() }) }
+                Task { await live.activateFromTemple(frame: { prompt in guard liveVision else { return nil }; return try await model.captureForChat(prompt: prompt) }) }
             }
             if screenshotMode == nil && !didApplyStartupTab {
                 didApplyStartupTab = true
@@ -549,9 +550,9 @@ struct Dashboard: View {
         chatStartTask?.cancel()
         chatStartTask = Task {
             if waitForWake {
-                await live.enable(wake: true, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+                await live.enable(wake: true, frame: { prompt in guard liveVision else { return nil }; return try await model.captureForChat(prompt: prompt) })
             } else {
-                await live.startConversation(frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+                await live.startConversation(frame: { prompt in guard liveVision else { return nil }; return try await model.captureForChat(prompt: prompt) })
             }
         }
     }
@@ -797,8 +798,9 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Чат", value: "Qwen3-VL 2B · CPU")
+                LabeledContent("Чат", value: localAI.largeSelected ? "Qwen3-VL 4B · CPU" : "Qwen3-VL 2B · CPU")
                 LabeledContent("Камера", value: "Qwen3-VL 2B")
+                Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: localAI.enhancedSpeech ? "Whisper Tiny / Small" : "Whisper Tiny / Base")
                 LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
@@ -807,6 +809,16 @@ struct Dashboard: View {
                     Task { await localAI.prepare() }
                 }.disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 if localAI.ready {
+                    if ProcessInfo.processInfo.physicalMemory >= 7_000_000_000 {
+                        if localAI.largeReady {
+                            Toggle("Потужніша Qwen 4B", isOn: Binding(get: { localAI.largeSelected }, set: { localAI.selectLarge($0) }))
+                                .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
+                        } else {
+                            Button("Завантажити Qwen 4B (~3 ГБ)") { Task { await localAI.installLargeModel() } }
+                                .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
+                        }
+                        Text("4B — експериментальний режим. Більше пам’яті й часу на відповідь; 2B залишається доступною.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if !localAI.enhancedSpeech {
                         Button("Покращити розпізнавання · Whisper Small") { Task { await localAI.upgradeSpeech() } }
                             .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
@@ -834,6 +846,13 @@ struct Dashboard: View {
                     startChat(waitForWake: true)
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
                 Toggle("Знімок за запитом у чаті", isOn: $liveVision)
+                Picker("Якість AI-камери", selection: $model.aiPhotoPreset) {
+                    Text("Автоматично за запитом").tag("auto")
+                    Text("Збалансована").tag("balanced")
+                    Text("Швидка").tag("fast")
+                    Text("Детальна").tag("detail")
+                }
+                Text("Розмір знімка змінюється безпосередньо на окулярах до передавання. Якість звичайних фото не змінюється.").font(.footnote).foregroundStyle(.secondary)
                 Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка «Вийти» повністю вимикає асистента. Через 30 секунд тиші Рей повертається до очікування. У режимі очікування Whisper Tiny запускається лише після виявлення мовлення, якщо локальне розпізнавання iOS недоступне. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
             }
         }

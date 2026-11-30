@@ -21,3 +21,6 @@ This list documents intended integrations, not a claim that upstream source has 
 - llama.cpp b11960 (MIT), official Apple XCFramework verified against release SHA-256: https://github.com/ggml-org/llama.cpp/releases/tag/b11960 .
 - Qwen3-VL-2B-Instruct GGUF (Apache-2.0), official Qwen release, weights downloaded separately and SHA-256 checked: https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF .
 - WhisperKit runs without Metal compute units. The earlier MLX dependency is no longer compiled in this experimental build.
+
+## Ukrainian TTS stress dictionary
+- lang-uk/ukrainian-word-stress, MIT license, revision 541d33edf89042913006c50968f91fd48a2b71db. Dictionary converted at build time to read-only SQLite, ambiguous and multi-stress entries omitted. Upstream LICENSE bundled in the app. https://github.com/lang-uk/ukrainian-word-stress

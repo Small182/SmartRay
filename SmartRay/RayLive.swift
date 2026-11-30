@@ -141,7 +141,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         }
         try Task.checkCancellation()
     }
-    private var frameProvider: (() async throws -> UIImage?)?
+    private var frameProvider: ((String) async throws -> UIImage?)?
     private var generation = UUID()
     private var localTask: Task<Void, Never>?
     private let localSpeaker = AVSpeechSynthesizer()
@@ -153,7 +153,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published private var localBusy = false
     @Published private(set) var serviceName = ""
 
-    func activateFromTemple(frame: @escaping () async throws -> UIImage?) async {
+    func activateFromTemple(frame: @escaping (String) async throws -> UIImage?) async {
         guard !starting else { return }
         if active { if armed { returnToStandby() } else { shutdown() }; return }
         if armed && engine != nil {
@@ -161,7 +161,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             await activateWake(heard: true)
         } else { await enable(wake: false, frame: frame) }
     }
-    func startConversation(frame: @escaping () async throws -> UIImage?) async {
+    func startConversation(frame: @escaping (String) async throws -> UIImage?) async {
         guard !starting else { return }
         if active && !previewOnly { return }
         if armed && engine != nil { await activateWake(heard: false); return }
@@ -179,7 +179,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         startLocalTurn(prompt: prompt)
     }
 
-    func enable(wake: Bool, frame: @escaping () async throws -> UIImage?, preview: Bool = false) async {
+    func enable(wake: Bool, frame: @escaping (String) async throws -> UIImage?, preview: Bool = false) async {
         guard engine == nil, !starting, !Task.isCancelled else { return }
         starting = true
         let startID = UUID(); generation = startID
@@ -470,7 +470,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         if needsImage {
                             self.status = "Рей робить знімок…"
                             do {
-                                if let captured = try await self.frameProvider?() {
+                                if let captured = try await self.frameProvider?(question) {
                                     image = captured
                                     self.status = "Рей аналізує знімок…"
                                 } else {

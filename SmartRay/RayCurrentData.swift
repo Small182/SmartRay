@@ -1,5 +1,4 @@
 import Foundation
-import FoundationXML
 
 // Direct providers for time-sensitive queries. No LLM guesses or API keys.
 enum RayCurrentData {
