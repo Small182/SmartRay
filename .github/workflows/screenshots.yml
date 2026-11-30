@@ -31,6 +31,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project SmartRay.xcodeproj -scheme SmartRay -configuration Debug -sdk iphonesimulator -destination "id=$DEVICE" -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Bundle Ukrainian offline voice
+        run: bash scripts/bundle-piper.sh build-sim/Build/Products/Debug-iphonesimulator/SmartRay.app
       - name: Capture screens
         run: |
           mkdir -p screenshots

@@ -3,6 +3,9 @@ options:
   deploymentTarget:
     iOS: "17.2"
 packages:
+  SherpaOnnx:
+    url: https://github.com/k2-fsa/sherpa-onnx
+    exactVersion: 1.13.8
   MetaWearables:
     url: https://github.com/meta/meta-wearables-dat-ios
     exactVersion: 1.1.0
@@ -14,6 +17,8 @@ targets:
       - path: SmartRay
         excludes: [Info.plist, SmartRay.entitlements]
     dependencies:
+      - package: SherpaOnnx
+        product: sherpa-onnx
       - package: MetaWearables
         product: MWDATCore
       - package: MetaWearables

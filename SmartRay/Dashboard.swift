@@ -738,8 +738,9 @@ struct Dashboard: View {
                     Text("Українська").tag("uk-UA")
                     Text("English").tag("en-US")
                 }
-                Text("Gemini озвучує результати вибраним голосом. Apple Vision — локальна альтернатива.").font(.footnote).foregroundStyle(.secondary)
+
             }
+            ttsSettingsSection
             groqSettingsSection
             Section("Рей · голосовий діалог") {
                 Picker("Сервіс", selection: $liveProvider) {
@@ -747,7 +748,7 @@ struct Dashboard: View {
                     Text("Gemini Live").tag("gemini")
                     Text("SmartRay Live · Groq").tag("groq")
                 }
-                Text("Groq: Whisper українською, GPT-OSS / Qwen, голос iOS. Кадр передається лише на репліку, якщо камера ввімкнена. Інтернет-пошук у Groq ще не підключено. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
+                Text("Groq: Whisper українською, GPT-OSS / Qwen, вибраний синтезатор мовлення. Кадр передається лише на репліку, якщо камера ввімкнена. Інтернет-пошук у Groq ще не підключено. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
                 Picker("Модель Live", selection: $liveModel) {
                     Text("Gemini 3.8 Live").tag("gemini-3.8-live")
                     Text("Gemini 3.8 Live · Extended Thinking").tag("gemini-3.8-live-extended-thinking")
@@ -755,7 +756,7 @@ struct Dashboard: View {
                 Picker("Голос", selection: $liveVoice) {
                     ForEach(RayLive.voices, id: \.self) { Text($0).tag($0) }
                 }
-                Button("Прослухати голос", systemImage: "speaker.wave.2") {
+                Button("Прослухати голос Gemini Live", systemImage: "speaker.wave.2") {
                     Task { await live.enable(wake: false, model: liveModel, voice: liveVoice, frame: { nil }, preview: true) }
                 }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
                 if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
@@ -769,6 +770,26 @@ struct Dashboard: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+    private var ttsSettingsSection: some View {
+        Section("Озвучення") {
+            Picker("Синтезатор", selection: $model.ttsProvider) {
+                Text("Piper · офлайн").tag("piper")
+                Text("Gemini TTS").tag("gemini")
+                Text("Системний iOS").tag("system")
+            }
+            if model.ttsProvider == "piper" {
+                Picker("Український голос", selection: $model.piperSpeaker) {
+                    Text("Лада").tag(0)
+                    Text("Микита").tag(1)
+                    Text("Тетяна").tag(2)
+                }
+            }
+            Button("Прослухати голос", systemImage: "speaker.wave.2") {
+                model.speak("Привіт! Я Рей, твоя голосова помічниця. Чим можу допомогти?")
+            }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
+            Text("Piper працює без інтернету й квоти. Використовується для Groq та озвучення результатів аналізу. Gemini Live зберігає свій голос.").font(.footnote).foregroundStyle(.secondary)
+        }
     }
     private var groqSettingsSection: some View {
         Section("Groq") {

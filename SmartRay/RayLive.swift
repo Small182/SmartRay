@@ -109,6 +109,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var allowGroqFallback = false
     private var groqTask: Task<Void, Never>?
     private let groqSpeaker = AVSpeechSynthesizer()
+    private var groqAudioPlayer: AVAudioPlayer?
     private var groqPCM = Data()
     private var groqPreRoll = Data()
     private var groqSilentBytes = 0
@@ -461,12 +462,27 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 }
                 self.status = "Рей відповідає · Groq"
-                let utterance = AVSpeechUtterance(string: answer)
-                utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
-                self.groqSpeaker.speak(utterance)
-                try await Task.sleep(for: .milliseconds(250))
-                while self.groqSpeaker.isSpeaking {
-                    try await Task.sleep(for: .milliseconds(100))
+                var played = false
+                do {
+                    if let data = try await RaySpeech.audio(text: answer, geminiVoice: self.voice) {
+                        try Task.checkCancellation()
+                        guard self.generation == id else { return }
+                        let output = try AVAudioPlayer(data: data)
+                        self.groqAudioPlayer = output
+                        played = output.play()
+                        while output.isPlaying { try await Task.sleep(for: .milliseconds(100)) }
+                        self.groqAudioPlayer = nil
+                    }
+                } catch is CancellationError { throw CancellationError() }
+                catch { self.status = "Резервний голос iOS" }
+                if !played {
+                    try Task.checkCancellation()
+                    guard self.generation == id else { return }
+                    let utterance = AVSpeechUtterance(string: answer)
+                    utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
+                    self.groqSpeaker.speak(utterance)
+                    try await Task.sleep(for: .milliseconds(250))
+                    while self.groqSpeaker.isSpeaking { try await Task.sleep(for: .milliseconds(100)) }
                 }
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
@@ -494,6 +510,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private func endSession() {
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
+        groqAudioPlayer?.stop(); groqAudioPlayer = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         ready = false; active = false
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
@@ -506,6 +523,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         persistChat()
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
+        groqAudioPlayer?.stop(); groqAudioPlayer = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         serviceName = ""
         generation = UUID()

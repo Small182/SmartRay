@@ -66,6 +66,8 @@ final class GlassesModel: ObservableObject {
     @Published var requestingCamera = false
     @Published var history: [RayEntry] = RayLibrary.load()
     @AppStorage("speakResults") var speakResults = true
+    @AppStorage("ttsProvider") var ttsProvider = "piper"
+    @AppStorage("piperSpeaker") var piperSpeaker = 0
     @AppStorage("voiceLanguage") var voiceLanguage = "uk-UA"
     func remember(_ image: UIImage, result: String = "") {
         do {
@@ -95,10 +97,10 @@ final class GlassesModel: ObservableObject {
         voiceTask?.cancel()
         geminiPlayer?.stop()
         speaker.stopSpeaking(at: .immediate)
-        if aiProvider == "gemini" {
+        if ttsProvider != "system" {
             voiceTask = Task {
                 do {
-                    let audio = try await RayGemini.speech(text: text, voice: resultVoice)
+                    guard let audio = try await RaySpeech.audio(text: text, geminiVoice: resultVoice) else { speakLocally(text); return }
                     try Task.checkCancellation()
                     let player = try AVAudioPlayer(data: audio)
                     // Keep an already active Bluetooth recording/voice session intact.
@@ -114,7 +116,7 @@ final class GlassesModel: ObservableObject {
                 } catch is CancellationError {} catch {
                     guard !Task.isCancelled else { return }
                     speakLocally(text)
-                    audioStatus = "Gemini TTS недоступний · голос iOS"
+                    audioStatus = "Вибраний голос недоступний · голос iOS"
                 }
             }
             return
