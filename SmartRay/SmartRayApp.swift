@@ -15,6 +15,8 @@ struct SmartRayApp: App {
 
 @MainActor
 final class GlassesModel: ObservableObject {
+    @AppStorage("aiProvider") var aiProvider = "gemini"
+    @AppStorage("geminiModel") var geminiModel = "gemini-2.5-flash"
     @Published var registered = false
     @Published var available = false
     @Published var sessionState: DeviceSessionState = .idle
@@ -257,6 +259,17 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     func recognize(_ image: UIImage) async {
+        if aiProvider == "gemini" {
+            guard !analyzing else { return }
+            analyzing = true
+            defer { analyzing = false }
+            do {
+                analysis = try await RayGemini.ask(model: geminiModel, prompt: "Опиши, що видно. Прочитай написи. Відповідай українською.", image: image)
+                remember(image, result: analysis)
+                if speakResults { speak(analysis) }
+            } catch { message = error.localizedDescription }
+            return
+        }
         guard !analyzing, let cg = image.cgImage else { return }
         analyzing = true
         defer { analyzing = false }

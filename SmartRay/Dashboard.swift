@@ -40,6 +40,10 @@ struct Dashboard: View {
     @State private var tab: RayTab = .home
     @State private var showPermission = false
     @State private var showPicker = false
+    @State private var apiKey = ""
+    @State private var apiStatus = ""
+    @State private var apiTesting = false
+    @State private var question = ""
     @State private var fullScreenCamera = false
     @State private var selected: RayEntry?
     @AppStorage("appearance") private var appearance = "system"
@@ -67,6 +71,7 @@ struct Dashboard: View {
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorDevices() } }
         .onOpenURL { url in Task { await model.handle(url) } }
         .onAppear {
+            apiKey = RayGemini.key() ?? ""
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
@@ -273,7 +278,21 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(streaming ? "Торкнись, щоб проаналізувати поточний кадр." : "Підключи камеру або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label(model.aiProvider == "gemini" ? "Google Gemini" : "Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    if model.aiProvider == "gemini" {
+                        TextField("Запитай Рей", text: $question).textFieldStyle(.roundedBorder)
+                        Button("Запитати", systemImage: "paperplane") {
+                            let prompt = question; question = ""
+                            Task {
+                                model.analyzing = true
+                                defer { model.analyzing = false }
+                                do {
+                                    model.analysis = try await RayGemini.ask(model: model.geminiModel, prompt: prompt, image: model.frame)
+                                    if model.speakResults { model.speak(model.analysis) }
+                                } catch { model.message = error.localizedDescription }
+                            }
+                        }.disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.analyzing)
+                    }
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -354,13 +373,33 @@ struct Dashboard: View {
                 if !model.registered { Button("Зареєструвати в Meta AI") { Task { await model.register() } } }
             }
             Section("Асистент") {
-                LabeledContent("Режим AI", value: "Apple Vision")
+                Picker("Режим AI", selection: $model.aiProvider) {
+                    Text("Google Gemini").tag("gemini")
+                    Text("Apple Vision").tag("vision")
+                }
+                if model.aiProvider == "gemini" {
+                    SecureField("API-ключ", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Зберегти ключ") {
+                        apiStatus = RayGemini.store(apiKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
+                    }
+                    TextField("Модель Gemini", text: $model.geminiModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Перевірити підключення") {
+                        Task {
+                            apiTesting = true
+                            defer { apiTesting = false }
+                            do { apiStatus = try await RayGemini.ask(model: model.geminiModel, prompt: "Відповідай тільки: Підключено", image: nil) }
+                            catch { apiStatus = error.localizedDescription }
+                        }
+                    }.disabled(apiTesting)
+                    if !apiStatus.isEmpty { Text(apiStatus).font(.footnote) }
+                    Text("Кадр надсилається Google лише під час запиту.").font(.footnote).foregroundStyle(.secondary)
+                }
                 Toggle("Озвучувати результати", isOn: $model.speakResults)
                 Picker("Мова озвучення", selection: $model.voiceLanguage) {
                     Text("Українська").tag("uk-UA")
                     Text("English").tag("en-US")
                 }
-                Text("Локальне розпізнавання без API-ключа. Хмарний AI та голосові запитання ще не доступні.").font(.footnote).foregroundStyle(.secondary)
+                Text("Apple Vision працює локально.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Зовнішній вигляд") {
                 Picker("Тема", selection: $appearance) {
