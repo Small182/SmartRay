@@ -44,6 +44,10 @@ struct RayNetworkSettings: View {
                 LabeledContent("Останнє фото", value: model.lastCaptureTime.isEmpty ? "—" : model.lastCaptureTime)
                 Text("Активний відеопотік підтверджує отримання кадрів, але не визначає транспорт передачі. Окремий стан Wi-Fi окулярів не доступний у поточній інтеграції SDK.").font(.footnote).foregroundStyle(.secondary)
             }
+            Section("Експериментальний імпорт") {
+                NavigationLink("Діагностика прямого підключення") { RayDirectImportView().navigationTitle("Прямий імпорт") }
+                Text("Перевірка Bluetooth без зміни власника окулярів. Пряме отримання файлів ще не підключено.").font(.footnote).foregroundStyle(.secondary)
+            }
             Section("Мережа iPhone") {
                 LabeledContent("Wi-Fi (маршрут)", value: wifiStatus)
                 LabeledContent("Назва мережі", value: ssid)
