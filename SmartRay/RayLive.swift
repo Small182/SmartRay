@@ -1,5 +1,6 @@
 import AVFoundation
 import Speech
+import NaturalLanguage
 import SwiftUI
 import AudioToolbox
 
@@ -468,25 +469,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 }
                 self.status = "Рей відповідає · Groq"
-                var played = false
-                do {
-                    if let data = try await RaySpeech.audio(text: answer, geminiVoice: self.voice) {
-                        try Task.checkCancellation()
-                        guard self.generation == id else { return }
-                        try await self.playGroqAudio(data)
-                        played = true
-                    }
-                } catch is CancellationError { throw CancellationError() }
-                catch { self.status = "Резервний голос iOS" }
-                if !played {
-                    try Task.checkCancellation()
-                    guard self.generation == id else { return }
-                    let utterance = AVSpeechUtterance(string: answer)
-                    utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
-                    self.groqSpeaker.speak(utterance)
-                    try await Task.sleep(for: .milliseconds(250))
-                    while self.groqSpeaker.isSpeaking { try await Task.sleep(for: .milliseconds(100)) }
-                }
+                try await self.speakGroqReply(answer, generation: id)
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
                 guard self.generation == id else { return }
@@ -496,6 +479,58 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             }
         }
     }
+    // Keep Piper synthesis one sentence ahead of playback. The audio engine stays active.
+    // Architecture inspired by OpenVision's ordered speech queue; Ukrainian Piper is retained.
+    private func speakGroqReply(_ text: String, generation id: UUID) async throws {
+        let provider = RaySpeech.provider
+        var chunks: [String] = []
+        if provider == "piper" {
+            let tokenizer = NLTokenizer(unit: .sentence)
+            tokenizer.string = text
+            tokenizer.setLanguage(.ukrainian)
+            tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+                let part = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !part.isEmpty { chunks.append(part) }
+                return true
+            }
+        }
+        if chunks.isEmpty { chunks = [text] }
+        let selectedVoice = voice
+        var pending = Task { try await RaySpeech.audio(text: chunks[0], geminiVoice: selectedVoice) }
+        defer { pending.cancel() }
+        for index in chunks.indices {
+            try Task.checkCancellation()
+            guard generation == id else { throw CancellationError() }
+            let data: Data?
+            do {
+                data = try await pending.value
+            } catch is CancellationError { throw CancellationError() }
+            catch { data = nil }
+            try Task.checkCancellation()
+            guard generation == id else { throw CancellationError() }
+            if index + 1 < chunks.count {
+                let next = chunks[index + 1]
+                pending = Task { try await RaySpeech.audio(text: next, geminiVoice: selectedVoice) }
+            }
+            if let data {
+                do {
+                    try await playGroqAudio(data)
+                    continue
+                } catch is CancellationError { throw CancellationError() }
+                catch { /* fall back for this sentence only */ }
+            }
+            try Task.checkCancellation()
+            guard generation == id else { throw CancellationError() }
+            status = "Резервний голос iOS"
+            let utterance = AVSpeechUtterance(string: chunks[index])
+            utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
+            groqSpeaker.speak(utterance)
+            try await Task.sleep(for: .milliseconds(250))
+            while groqSpeaker.isSpeaking { try await Task.sleep(for: .milliseconds(50)) }
+            status = "Рей відповідає · Groq"
+        }
+    }
+
     private func playGroqAudio(_ data: Data) async throws {
         guard let player, let engine, engine.isRunning else { throw RayGemini.failure("Аудіодвигун недоступний.") }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
