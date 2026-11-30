@@ -535,10 +535,10 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private func speakGroqReply(_ text: String, generation id: UUID) async throws {
         let provider = RaySpeech.provider
         var chunks: [String] = []
-        if provider == "piper" {
+        if provider == "supertonic" || provider == "azure" {
             let tokenizer = NLTokenizer(unit: .sentence)
             tokenizer.string = text
-            tokenizer.setLanguage(.ukrainian)
+            tokenizer.setLanguage(RaySpeech.language == "en-US" ? .english : .ukrainian)
             tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
                 let part = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !part.isEmpty { chunks.append(part) }
@@ -575,7 +575,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             guard generation == id else { throw CancellationError() }
             status = "Резервний голос iOS"
             let utterance = AVSpeechUtterance(string: chunks[index])
-            utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
+            utterance.voice = AVSpeechSynthesisVoice(language: RaySpeech.language)
             groqSpeaker.speak(utterance)
             try await Task.sleep(for: .milliseconds(250))
             while groqSpeaker.isSpeaking || speechPaused { try await Task.sleep(for: .milliseconds(50)) }

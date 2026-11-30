@@ -24,8 +24,6 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project SmartRay.xcodeproj -scheme SmartRay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-      - name: Bundle Ukrainian offline voice
-        run: bash scripts/bundle-piper.sh build/Build/Products/Release-iphoneos/SmartRay.app
       - name: Package
         run: |
           mkdir -p Payload

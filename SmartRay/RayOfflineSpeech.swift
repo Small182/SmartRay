@@ -1,85 +1,115 @@
 import Foundation
-import SherpaOnnx
+import Security
+import Supertonic
 
-// All inference and model access run on one dedicated serial queue.
-final class RayOfflineSpeech: @unchecked Sendable {
-    static let shared = RayOfflineSpeech()
-    private let queue = DispatchQueue(label: "SmartRay.Piper", qos: .userInitiated)
-    private var engine: SherpaOnnxOfflineTtsWrapper?
-
-    func audio(text: String, speaker: Int) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                do { continuation.resume(returning: try self.generate(text, speaker: speaker)) }
-                catch { continuation.resume(throwing: error) }
-            }
+enum RayAzureVoice {
+    private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "SmartRay.AzureSpeech", kSecAttrAccount as String: "apiKey"]
+    static func key() -> String? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    static func store(_ value: String) -> Bool {
+        if value.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
+        let data = Data(value.utf8)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecSuccess { return true }
+        guard status == errSecItemNotFound else { return false }
+        var q = query
+        q[kSecValueData as String] = data
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    private func generate(_ text: String, speaker: Int) throws -> Data {
-        let root = Bundle.main.bundleURL.appendingPathComponent("PiperUK", isDirectory: true)
-        let model = root.appendingPathComponent("uk_UA-ukrainian_tts-medium.onnx").path
-        let tokens = root.appendingPathComponent("tokens.txt").path
-        guard FileManager.default.fileExists(atPath: model),
-              FileManager.default.fileExists(atPath: tokens) else {
-            throw RayGemini.failure("Українська модель Piper відсутня.")
-        }
-        if engine == nil {
-            let vits = sherpaOnnxOfflineTtsVitsModelConfig(model: model, tokens: tokens, dataDir: "")
-            let modelConfig = sherpaOnnxOfflineTtsModelConfig(vits: vits, numThreads: 2)
-            var config = sherpaOnnxOfflineTtsConfig(model: modelConfig, maxNumSentences: 1, silenceScale: 0.85)
-            let candidate = SherpaOnnxOfflineTtsWrapper(config: &config)
-            guard candidate.tts != nil else { throw RayGemini.failure("Не вдалося запустити Piper.") }
-            engine = candidate
-        }
-        guard let engine else { throw RayGemini.failure("Piper недоступний.") }
-        let normalized = normalize(text)
-        guard !normalized.isEmpty else { throw RayGemini.failure("Немає тексту для озвучення.") }
-        let config = SherpaOnnxGenerationConfigSwift(silenceScale: 0.85, speed: 0.88, sid: max(0, min(speaker, 2)))
-        let audio = engine.generateWithConfig(text: normalized, config: config, callback: nil, arg: nil)
-        guard audio.audio != nil, audio.n > 0 else { throw RayGemini.failure("Piper не повернув аудіо.") }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard audio.save(filename: url.path) == 1 else { throw RayGemini.failure("Не вдалося записати звук Piper.") }
-        return try Data(contentsOf: url)
-    }
 
-    private func normalize(_ input: String) -> String {
-        var text = input.precomposedStringWithCanonicalMapping
-            .replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"(?m)^\s*(?:[-*•]+|\d+[.)])\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"[*_#`~]+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'")
-            .replacingOccurrences(of: "—", with: ", ").replacingOccurrences(of: "–", with: ", ")
-            .replacingOccurrences(of: "%", with: " відсотків")
-            .replacingOccurrences(of: #"\n+"#, with: ". ", options: .regularExpression)
-            .lowercased()
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "uk_UA")
-        formatter.numberStyle = .spellOut
-        if let regex = try? NSRegularExpression(pattern: "[0-9]+") {
-            let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: text), let value = Int64(text[range]),
-                      let words = formatter.string(from: NSNumber(value: value)) else { continue }
-                text.replaceSubrange(range, with: words)
-            }
+    static func audio(_ text: String) async throws -> Data {
+        let d = UserDefaults.standard
+        guard let key = key(), !key.isEmpty else { throw RayGemini.failure("Збережіть ключ Azure Speech.") }
+        let region = (d.string(forKey: "azureSpeechRegion") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard region.range(of: #"^[a-z0-9]{2,40}$"#, options: .regularExpression) != nil,
+              let url = URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/v1") else {
+            throw RayGemini.failure("Вкажіть регіон Azure Speech.")
         }
-        text = text.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"[.!?]\s*\."#, with: ".", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let english = RaySpeech.language == "en-US"
+        let male = d.string(forKey: "azureSpeechVoice") == "male"
+        let voice = english ? (male ? "en-US-GuyNeural" : "en-US-JennyNeural") : (male ? "uk-UA-OstapNeural" : "uk-UA-PolinaNeural")
+        let escaped = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 25
+        request.setValue(key, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
+        request.setValue("application/ssml+xml", forHTTPHeaderField: "Content-Type")
+        request.setValue("riff-24khz-16bit-mono-pcm", forHTTPHeaderField: "X-Microsoft-OutputFormat")
+        request.setValue("SmartRay", forHTTPHeaderField: "User-Agent")
+        request.httpBody = Data("<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='\(RaySpeech.language)'><voice name='\(voice)'>\(escaped)</voice></speak>".utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200, data.count > 44, data.starts(with: Data("RIFF".utf8)) else {
+            throw RayGemini.failure(status == 429 ? "Ліміт Azure Speech вичерпано або сервіс зайнятий." : "Azure Speech: HTTP \(status)")
+        }
+        return data
+    }
+}
+
+actor RaySupertonic {
+    static let shared = RaySupertonic()
+    private var engine: Supertonic?
+    nonisolated static var assets: ModelAssets {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? ModelAssets.defaultDirectory
+        return ModelAssets(directory: base.appendingPathComponent("Supertonic/3/\(ModelAssets.revision)", isDirectory: true))
+    }
+    func download() async throws {
+        let directory = Self.assets.directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+        _ = try await ModelAssets.download(to: directory)
+    }
+    func audio(_ text: String) async throws -> Data {
+        guard Self.assets.isComplete else { throw RayGemini.failure("Завантажте модель Supertonic у параметрах.") }
+        if engine == nil { engine = try Supertonic(assets: Self.assets, threads: 2) }
+        guard let engine else { throw RayGemini.failure("Supertonic недоступний.") }
+        let voice = Voice(rawValue: UserDefaults.standard.string(forKey: "supertonicVoice") ?? "F1") ?? .female1
+        let lang: SynthesisLanguage = RaySpeech.language == "en-US" ? .english : .ukrainian
+        let audio = try await engine.synthesize(text, in: lang, with: voice, options: SynthesisOptions(quality: .balanced))
+        try Task.checkCancellation()
+        guard !audio.samples.isEmpty else { throw RayGemini.failure("Supertonic не повернув звук.") }
+        return audio.wavData
     }
 }
 
 enum RaySpeech {
-    static var provider: String { UserDefaults.standard.string(forKey: "ttsProvider") ?? "piper" }
+    static var language: String { UserDefaults.standard.string(forKey: "voiceLanguage") == "en-US" ? "en-US" : "uk-UA" }
+    static var provider: String {
+        let stored = UserDefaults.standard.string(forKey: "ttsProvider") ?? "azure"
+        return stored == "piper" ? "azure" : stored
+    }
     static func audio(text: String, geminiVoice: String) async throws -> Data? {
+        let clean = text.replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[*_#~]+"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
         switch provider {
-        case "piper":
-            return try await RayOfflineSpeech.shared.audio(text: text, speaker: UserDefaults.standard.integer(forKey: "piperSpeaker"))
+        case "azure":
+            do { return try await RayAzureVoice.audio(clean) }
+            catch {
+                try Task.checkCancellation()
+                if RaySupertonic.assets.isComplete { return try await RaySupertonic.shared.audio(clean) }
+                throw error
+            }
+        case "supertonic":
+            return try await RaySupertonic.shared.audio(clean)
         case "gemini":
-            return try await RayGemini.speech(text: text, voice: geminiVoice)
+            return try await RayGemini.speech(text: clean, voice: geminiVoice)
         default:
             return nil
         }

@@ -66,7 +66,7 @@ final class GlassesModel: ObservableObject {
     @Published var requestingCamera = false
     @Published var history: [RayEntry] = RayLibrary.load()
     @AppStorage("speakResults") var speakResults = true
-    @AppStorage("ttsProvider") var ttsProvider = "piper"
+    @AppStorage("ttsProvider") var ttsProvider = "azure"
     @AppStorage("piperSpeaker") var piperSpeaker = 0
     @AppStorage("voiceLanguage") var voiceLanguage = "uk-UA"
     func remember(_ image: UIImage, result: String = "") {
@@ -138,6 +138,7 @@ final class GlassesModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("--screenshot") { return }
         #endif
         if geminiModel == "gemini-2.5-flash" { geminiModel = "gemini-3.5-flash-lite" }
+        if ttsProvider == "piper" { ttsProvider = "azure" }
         configureSDK()
     }
 

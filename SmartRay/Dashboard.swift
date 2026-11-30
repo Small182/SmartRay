@@ -78,6 +78,13 @@ struct Dashboard: View {
     @AppStorage("shareCity") private var shareCity = false
     @AppStorage("liveVoice") private var liveVoice = "Kore"
     @AppStorage("liveProvider") private var liveProvider = "auto"
+    @State private var azureKey = ""
+    @State private var azureStatus = ""
+    @AppStorage("azureSpeechRegion") private var azureRegion = ""
+    @AppStorage("azureSpeechVoice") private var azureVoice = "female"
+    @AppStorage("supertonicVoice") private var supertonicVoice = "F1"
+    @State private var downloadingVoice = false
+    @State private var voiceDownloadStatus = ""
     @State private var groqKey = ""
     @State private var groqStatus = ""
     @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
@@ -151,6 +158,7 @@ struct Dashboard: View {
         }
         .onAppear {
             apiKey = RayGemini.key() ?? ""
+            azureKey = RayAzureVoice.key() ?? ""
             groqKey = RayGroq.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
@@ -786,23 +794,58 @@ struct Dashboard: View {
     private var ttsSettingsSection: some View {
         Section("Озвучення") {
             Picker("Синтезатор", selection: $model.ttsProvider) {
-                Text("Piper · офлайн").tag("piper")
+                Text("Microsoft Neural · онлайн").tag("azure")
+                Text("Supertonic 3 · офлайн").tag("supertonic")
                 Text("Gemini TTS").tag("gemini")
                 Text("Системний iOS").tag("system")
             }
-            if model.ttsProvider == "piper" {
-                Picker("Український голос", selection: $model.piperSpeaker) {
-                    Text("Лада").tag(0)
-                    Text("Микита").tag(1)
-                    Text("Тетяна").tag(2)
+            Picker("Мова озвучення", selection: $model.voiceLanguage) {
+                Text("Українська").tag("uk-UA")
+                Text("English").tag("en-US")
+            }
+            if model.ttsProvider == "azure" {
+                Picker("Голос", selection: $azureVoice) {
+                    Text(model.voiceLanguage == "en-US" ? "Jenny" : "Поліна").tag("female")
+                    Text(model.voiceLanguage == "en-US" ? "Guy" : "Остап").tag("male")
                 }
+                TextField("Регіон Azure (наприклад westeurope)", text: $azureRegion)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Ключ Azure Speech", text: $azureKey)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Зберегти ключ Azure") {
+                    azureStatus = RayAzureVoice.store(azureKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
+                }
+                if !azureStatus.isEmpty { Text(azureStatus).font(.caption) }
+                Text("Використовуйте тариф F0. Текст озвучення надсилається Microsoft.").font(.footnote).foregroundStyle(.secondary)
+            }
+            if model.ttsProvider == "supertonic" || model.ttsProvider == "azure" {
+                if RaySupertonic.assets.isComplete {
+                    Picker("Офлайн-голос", selection: $supertonicVoice) {
+                        ForEach(["F1","F2","F3","F4","F5","M1","M2","M3","M4","M5"], id: \.self) { voice in
+                            Text(voice).tag(voice)
+                        }
+                    }
+                } else {
+                    Link("Ліцензія моделі Supertonic", destination: URL(string: "https://github.com/onethreeeseven/supertonic.swift/blob/0.6.1/MODEL-LICENSE")!)
+                    Button(downloadingVoice ? "Завантаження…" : "Завантажити офлайн-модель (~400 МБ)") {
+                        downloadingVoice = true
+                        Task {
+                            defer { downloadingVoice = false }
+                            do { try await RaySupertonic.shared.download(); voiceDownloadStatus = "Модель готова" }
+                            catch { voiceDownloadStatus = error.localizedDescription }
+                        }
+                    }.disabled(downloadingVoice)
+                    if downloadingVoice { ProgressView() }
+                }
+                if !voiceDownloadStatus.isEmpty { Text(voiceDownloadStatus).font(.caption) }
             }
             Button("Прослухати голос", systemImage: "speaker.wave.2") {
-                model.speak("Привіт! Я Рей, твоя голосова помічниця. Чим можу допомогти?")
-            }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
-            Text("Piper працює без інтернету й квоти. Використовується для Groq та озвучення результатів аналізу. Gemini Live зберігає свій голос.").font(.footnote).foregroundStyle(.secondary)
+                model.speak(model.voiceLanguage == "en-US" ? "Hello! I am Ray, your voice assistant. How can I help?" : "Привіт! Я Рей, твоя голосова помічниця. Чим можу допомогти?")
+            }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo || downloadingVoice)
+            Text("Озвучення використовується для Groq та результатів аналізу. Gemini Live має власний голос.").font(.footnote).foregroundStyle(.secondary)
         }
     }
+    
     private var groqSettingsSection: some View {
         Section("Groq") {
             SecureField("Groq API-ключ", text: $groqKey)
