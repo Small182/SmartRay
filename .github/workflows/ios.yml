@@ -15,6 +15,7 @@ jobs:
       - name: Generate project
         run: |
           command -v xcodegen || brew install xcodegen
+          sips -s format png -z 1024 1024 artwork/SmartRay-icon.jpg --out SmartRay/Assets.xcassets/AppIcon.appiconset/AppIcon.png
           xcodegen generate
       - name: Build unsigned app
         run: |
