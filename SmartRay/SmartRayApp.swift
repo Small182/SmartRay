@@ -72,6 +72,17 @@ final class GlassesModel: ObservableObject {
         history.removeAll { $0.id == item.id }
         RayLibrary.persist(history)
     }
+    func removeRequest(_ item: RayEntry) {
+        guard let index = history.firstIndex(where: { $0.id == item.id }), !history[index].result.isEmpty else { return }
+        history[index] = RayEntry(id: item.id, date: item.date, result: "")
+        if analysis == item.result { analysis = "" }
+        RayLibrary.persist(history)
+    }
+    func clearRequestHistory() {
+        history = history.map { RayEntry(id: $0.id, date: $0.date, result: "") }
+        analysis = ""
+        RayLibrary.persist(history)
+    }
     func speak(_ text: String) {
         guard !text.isEmpty else { return }
         voiceTask?.cancel()

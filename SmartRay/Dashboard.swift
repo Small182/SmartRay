@@ -55,7 +55,18 @@ enum RayLibrary {
     }
 }
 
-private enum RayTab: Hashable { case home, vision, chat, gallery, settings }
+private enum RayTab: String, CaseIterable, Hashable {
+    case home, vision, chat, gallery, settings
+    var label: String {
+        switch self {
+        case .home: return "Головна"
+        case .vision: return "Що я бачу"
+        case .chat: return "Чат"
+        case .gallery: return "Галерея"
+        case .settings: return "Параметри"
+        }
+    }
+}
 private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
 
 struct Dashboard: View {
@@ -69,7 +80,11 @@ struct Dashboard: View {
     @State private var confirmLive = false
     @State private var chatStartTask: Task<Void, Never>?
     @State private var autoLiveCamera = false
+    @AppStorage("startupTab") private var startupTab: RayTab = .home
+    @State private var didApplyStartupTab = false
     @State private var tab: RayTab = .home
+    @State private var confirmClearHistory = false
+    @State private var requestToDelete: RayEntry?
     @FocusState private var keyboardFocused: Bool
     @State private var availableModels: [String] = RayGemini.defaultModels
     @State private var showPicker = false
@@ -119,6 +134,10 @@ struct Dashboard: View {
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
             live.onVideoCommand = { model.toggleVideo() }
+            if screenshotMode == nil && !didApplyStartupTab {
+                didApplyStartupTab = true
+                tab = startupTab
+            }
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
@@ -138,6 +157,17 @@ struct Dashboard: View {
             Button("Увімкнути") { liveConsent = true; startChat() }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Після активації голос передаватиметься Gemini. Кадри з увімкненої камери також можуть передаватися, якщо дозволено в параметрах. До активації розпізнавання ключової фрази відбувається локально.") }
+        .confirmationDialog("Очистити історію запитів?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
+            Button("Очистити всю історію", role: .destructive) { model.clearRequestHistory() }
+            Button("Скасувати", role: .cancel) {}
+        } message: { Text("Результати аналізу буде видалено. Фотографії залишаться в галереї.") }
+        .confirmationDialog("Видалити цей запит?", isPresented: Binding(get: { requestToDelete != nil }, set: { if !$0 { requestToDelete = nil } }), titleVisibility: .visible, presenting: requestToDelete) { item in
+            Button("Видалити запит", role: .destructive) {
+                model.removeRequest(item)
+                requestToDelete = nil
+            }
+            Button("Скасувати", role: .cancel) { requestToDelete = nil }
+        } message: { _ in Text("Фото залишиться в галереї.") }
         .sheet(isPresented: $showPicker) {
             PhotoTestPicker { image in
                 showPicker = false
@@ -417,8 +447,15 @@ struct Dashboard: View {
                 }
                 if model.history.contains(where: { !$0.result.isEmpty }) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Останні запити").font(.headline)
-                        ForEach(Array(model.history.filter { !$0.result.isEmpty }.prefix(5))) { item in
+                        HStack {
+                            Text("Історія запитів").font(.headline)
+                            Spacer()
+                            Button(role: .destructive) { confirmClearHistory = true } label: {
+                                Text("Очистити").font(.subheadline)
+                            }.disabled(model.analyzing || model.photoPending)
+                        }
+                        ForEach(model.history.filter { !$0.result.isEmpty }) { item in
+                            HStack(spacing: 10) {
                             Button { selected = item } label: {
                                 HStack {
                                     Image(systemName: "text.viewfinder").foregroundStyle(rayBlue)
@@ -430,6 +467,14 @@ struct Dashboard: View {
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                                 }
                             }.buttonStyle(.plain)
+                            Button(role: .destructive) { requestToDelete = item } label: {
+                                Image(systemName: "trash").font(.body)
+                                    .foregroundStyle(.red).frame(width: 40, height: 44)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel("Видалити запит")
+                                .disabled(model.analyzing || model.photoPending)
+                            }
+                            if item.id != model.history.last(where: { !$0.result.isEmpty })?.id { Divider() }
                         }
                     }.rayCard()
                 }
@@ -630,6 +675,14 @@ struct Dashboard: View {
                 LabeledContent("Події кнопки", value: model.inputStatus)
                 Toggle("Запис звуку з окулярів", isOn: $model.recordAudio)
                 Text("Керування кнопкою та мікрофон Bluetooth потребують перевірки на окулярах.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Запуск застосунку") {
+                Picker("Стартова вкладка", selection: $startupTab) {
+                    ForEach(RayTab.allCases, id: \.self) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                Text("Якщо вибрати Чат, голосовий асистент запускається одразу після відкриття SmartRay (після першого підтвердження доступу).").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Зовнішній вигляд") {
                 Picker("Тема", selection: $appearance) {
