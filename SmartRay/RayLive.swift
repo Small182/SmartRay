@@ -180,12 +180,14 @@ import AudioToolbox
         let ws = URLSession.shared.webSocketTask(with: address)
         socket = ws; ws.resume()
         do {
-            try await send(["setup": [
+            var setup: [String: Any] = [
                 "model": "models/" + liveModel,
                 "generationConfig": ["responseModalities": ["AUDIO"], "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]],
-                "systemInstruction": ["parts": [["text": "Ти Рей, українськомовна помічниця. Відповідай стисло. Аналізуй кадри лише у контексті запиту."]]],
+                "systemInstruction": ["parts": [["text": "Ти Рей, українськомовна помічниця. Відповідай стисло. Аналізуй кадри лише у контексті запиту. " + RayContext.instruction()]]],
                 "inputAudioTranscription": [:], "outputAudioTranscription": [:]
-            ]], ws)
+            ]
+            if RayContext.searchEnabled && !previewOnly { setup["tools"] = [["googleSearch": [String: Any]()]] }
+            try await send(["setup": setup], ws)
         } catch { endSession(); status = "Не вдалося відкрити Gemini Live."; return }
         receiveTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -224,7 +226,7 @@ import AudioToolbox
                 } catch {
                     guard let self, self.socket === ws else { return }
                     self.endSession()
-                    self.status = "Gemini Live: з’єднання завершено. Перевірте модель і доступ API."
+                    self.status = "Gemini Live: з’єднання завершено. Перевірте модель, доступ API та підтримку Google Search. Можна вимкнути пошук у параметрах і повторити."
                     return
                 }
             }

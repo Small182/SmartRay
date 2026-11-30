@@ -38,7 +38,12 @@ enum RayGemini {
         request.httpMethod = "POST"
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["system_instruction": ["parts": [["text": "Ти Рей, помічниця користувача. Відповідай українською, стисло й точно."]]], "contents": [["parts": parts]]])
+        var body: [String: Any] = [
+            "system_instruction": ["parts": [["text": "Ти Рей, помічниця користувача. Відповідай українською, стисло й точно. " + RayContext.instruction()]]],
+            "contents": [["parts": parts]]
+        ]
+        if RayContext.searchEnabled { body["tools"] = [["google_search": [String: Any]()]] }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

@@ -72,6 +72,10 @@ private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
 struct Dashboard: View {
     @StateObject private var model = GlassesModel()
     @StateObject private var live = RayLive()
+    @StateObject private var location = RayLocation()
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("webSearch") private var webSearch = true
+    @AppStorage("shareCity") private var shareCity = false
     @AppStorage("liveVoice") private var liveVoice = "Kore"
     @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
     @AppStorage("liveWake") private var liveWake = true
@@ -129,8 +133,15 @@ struct Dashboard: View {
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorRegistration() } }
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorDevices() } }
         .onOpenURL { url in Task { await model.handle(url) } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && shareCity && screenshotMode == nil { location.refresh() }
+        }
+        .onChange(of: shareCity) { _, enabled in
+            if enabled { location.refresh() } else { location.clear() }
+        }
         .onAppear {
             apiKey = RayGemini.key() ?? ""
+            if shareCity && screenshotMode == nil { location.refresh() }
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
             live.onVideoCommand = { model.toggleVideo() }
@@ -640,6 +651,15 @@ struct Dashboard: View {
                     Text("English").tag("en-US")
                 }
                 Text("Gemini озвучує результати вибраним голосом. Apple Vision — локальна альтернатива.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Інтернет та місцезнаходження") {
+                Toggle("Пошук в інтернеті", isOn: $webSearch)
+                Toggle("Дозволити визначення міста", isOn: $shareCity)
+                if shareCity {
+                    LabeledContent("Місто", value: location.status)
+                    Button("Оновити місто", systemImage: "location") { location.refresh() }
+                }
+                Text("Google Search використовується для актуальних запитів. До Gemini передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Рей · Gemini Live") {
                 Picker("Модель Live", selection: $liveModel) {
