@@ -259,8 +259,8 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.sessionID == id else { return }
                     self.message = error.localizedDescription
-                    if error.localizedDescription.lowercased().contains("device is not connected") {
-                        self.disconnect()
+                    if self.isDisconnectedError(error.localizedDescription) {
+                        self.invalidateDisconnectedSession()
                     }
                 }
             }.store(in: sessionTokens)
@@ -268,8 +268,32 @@ final class GlassesModel: ObservableObject {
             try newSession.start()
         } catch {
             sessionTokens.clear(); session = nil; sessionState = .idle
-            message = error.localizedDescription
+            if isDisconnectedError(error.localizedDescription) {
+                invalidateDisconnectedSession()
+            } else { message = error.localizedDescription }
         }
+    }
+    private func isDisconnectedError(_ detail: String) -> Bool {
+        let value = detail.lowercased()
+        return value.contains("device is not connected") || value.contains("device not connected")
+    }
+    // An SDK session can be stale even while the Bluetooth link reports connected.
+    private func invalidateDisconnectedSession() {
+        let old = session
+        sessionID = UUID()
+        sessionTokens.clear()
+        session = nil
+        sessionState = .idle
+        previewEnabled = false
+        stillResult = .failure(RayGemini.failure("Сесію окулярів втрачено."))
+        cameraAuthorized = false
+        photoPending = false
+        resetCamera()
+        sharedCamera = nil; stillCamera = nil; photoNeedsStop = false
+        inputTask?.cancel(); inputTask = nil
+        inputs = nil; inputStatus = "Не підключено"
+        old?.stop()
+        message = "З'єднання з камерою втрачено. Натисніть «Підключити», щоб відновити сесію."
     }
     func disconnect() {
         guard let session else { return }
@@ -360,7 +384,13 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.cameraID == token else { return }
                     self.photoPending = false
-                    self.message = error.localizedDescription
+                    if self.isDisconnectedError(error.localizedDescription) {
+                        self.invalidateDisconnectedSession()
+                    } else {
+                        self.previewEnabled = false
+                        self.stopCamera()
+                        self.message = error.localizedDescription
+                    }
                 }
             }.store(in: cameraTokens)
             stream.photoDataPublisher.listen { [weak self] photo in
@@ -373,7 +403,11 @@ final class GlassesModel: ObservableObject {
             }.store(in: cameraTokens)
             streamState = .starting
             stream.start()
-        } catch { message = error.localizedDescription }
+        } catch {
+            previewEnabled = false
+            if isDisconnectedError(error.localizedDescription) { invalidateDisconnectedSession() }
+            else { message = error.localizedDescription }
+        }
     }
     private func attachInputs(_ session: DeviceSession) {
         guard inputs == nil, captureButtons else { return }

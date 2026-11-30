@@ -20,13 +20,12 @@ final class RayOfflineSpeech: @unchecked Sendable {
         let root = Bundle.main.bundleURL.appendingPathComponent("PiperUK", isDirectory: true)
         let model = root.appendingPathComponent("uk_UA-ukrainian_tts-medium.onnx").path
         let tokens = root.appendingPathComponent("tokens.txt").path
-        let espeak = root.appendingPathComponent("espeak-ng-data").path
         guard FileManager.default.fileExists(atPath: model),
               FileManager.default.fileExists(atPath: tokens) else {
             throw RayGemini.failure("Українська модель Piper відсутня.")
         }
         if engine == nil {
-            let vits = sherpaOnnxOfflineTtsVitsModelConfig(model: model, tokens: tokens, dataDir: espeak)
+            let vits = sherpaOnnxOfflineTtsVitsModelConfig(model: model, tokens: tokens, dataDir: "")
             let modelConfig = sherpaOnnxOfflineTtsModelConfig(vits: vits, numThreads: 2)
             var config = sherpaOnnxOfflineTtsConfig(model: modelConfig, maxNumSentences: 1, silenceScale: 0.85)
             let candidate = SherpaOnnxOfflineTtsWrapper(config: &config)
