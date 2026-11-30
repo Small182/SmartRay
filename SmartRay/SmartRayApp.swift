@@ -51,6 +51,7 @@ final class GlassesModel: ObservableObject {
     @AppStorage("liveVoice") var resultVoice = "Kore"
     @Published var registered = false
     @Published var available = false
+    @Published private(set) var deviceLinkConnected: Bool?
     @Published var glassesBattery: Int?
     @Published var sessionState: DeviceSessionState = .idle
     @Published var streamState: StreamState = .stopped
@@ -190,6 +191,7 @@ final class GlassesModel: ObservableObject {
         guard let wearables else { return }
         while !Task.isCancelled {
             let device = wearables.devices.compactMap { wearables.deviceForIdentifier($0) }.first { $0.linkState == .connected }
+            deviceLinkConnected = device != nil
             glassesBattery = device?.batteryLevel.flatMap { $0 > 0 && $0 <= 100 ? Int($0) : nil }
             try? await Task.sleep(for: .seconds(5))
         }

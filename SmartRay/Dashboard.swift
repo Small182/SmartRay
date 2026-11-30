@@ -646,6 +646,7 @@ struct Dashboard: View {
             NavigationLink { assistantSettings.navigationTitle("Асистент") } label: { Label("Асистент", systemImage: "waveform") }
             NavigationLink { mediaSettings.navigationTitle("Медіа") } label: { Label("Медіа", systemImage: "camera") }
             NavigationLink { searchSettings.navigationTitle("Пошук") } label: { Label("Пошук", systemImage: "magnifyingglass") }
+            NavigationLink { RayNetworkSettings(model: model).navigationTitle("Мережа") } label: { Label("Мережа", systemImage: "wifi") }
         }
     }
     private var generalSettings: some View {
