@@ -150,7 +150,6 @@ enum RayGroq {
         } else { messages.append(["role": "user", "content": prompt]) }
         var body: [String: Any] = ["model": image == nil ? textModel : visionModel, "messages": messages, "max_completion_tokens": search ? 4096 : 1536]
         if image == nil { body["reasoning_effort"] = "low"; body["include_reasoning"] = false }
-        else { body["reasoning_effort"] = "none"; body["include_reasoning"] = false }
         if search {
             body["tools"] = [["type": "browser_search"]]
             body["tool_choice"] = forceSearch ? "required" : "auto"

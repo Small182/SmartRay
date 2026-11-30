@@ -619,6 +619,18 @@ struct Dashboard: View {
         .toolbar(keyboardFocused ? .hidden : .visible, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    keyboardFocused = false
+                    chatStartTask?.cancel(); chatStartTask = nil
+                    live.shutdown()
+                    tab = .home
+                } label: {
+                    Label("Вийти", systemImage: "chevron.left")
+                        .labelStyle(.titleAndIcon)
+                }
+                .accessibilityLabel("Вийти з чату")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Очистити чат", systemImage: "trash") { confirmClearChat = true }.disabled(live.messages.isEmpty)
             }
