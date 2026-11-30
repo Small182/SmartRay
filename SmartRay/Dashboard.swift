@@ -133,8 +133,10 @@ struct Dashboard: View {
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorRegistration() } }
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorDevices() } }
+        .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorBattery() } }
         .onOpenURL { url in Task { await model.handle(url) } }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { live.persistChat() }
             if phase == .active && shareCity && screenshotMode == nil { location.refresh() }
         }
         .onChange(of: shareCity) { _, enabled in
@@ -317,6 +319,13 @@ struct Dashboard: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Ray-Ban Meta").font(.title2.weight(.semibold))
                             Text("Wayfarer · Gen 2").font(.subheadline).foregroundStyle(.secondary)
+                            HStack(spacing: 5) {
+                                Image(systemName: model.glassesBattery.map { $0 <= 20 ? "battery.25percent" : $0 <= 50 ? "battery.50percent" : $0 <= 75 ? "battery.75percent" : "battery.100percent" } ?? "battery.0percent")
+                                Text(model.glassesBattery.map { "\($0)%" } ?? "—")
+                                    .monospacedDigit()
+                            }.font(.caption.weight(.medium))
+                             .foregroundStyle(model.glassesBattery.map { $0 <= 20 ? Color.red : Color.green } ?? Color.secondary)
+                             .accessibilityLabel("Заряд окулярів")
                             HStack(spacing: 6) {
                                 Circle().fill(connected ? Color.green : Color.secondary).frame(width: 8, height: 8)
                                 Text(status).font(.caption.weight(.medium))
@@ -552,6 +561,9 @@ struct Dashboard: View {
                                 .background(message.user ? rayBlue : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
                                 if !message.user { Spacer(minLength: 36) }
                             }.id(message.id)
+                            .contextMenu {
+                                Button("Видалити", systemImage: "trash", role: .destructive) { live.deleteMessage(message.id) }
+                            }
                         }
                     }
                 }

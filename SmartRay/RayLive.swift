@@ -3,8 +3,8 @@ import Speech
 import SwiftUI
 import AudioToolbox
 
-struct RayChatMessage: Identifiable, Equatable {
-    let id = UUID()
+struct RayChatMessage: Identifiable, Equatable, Codable {
+    var id = UUID()
     let user: Bool
     var text: String
 }
@@ -17,7 +17,38 @@ struct RayChatMessage: Identifiable, Equatable {
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
-    @Published private(set) var messages: [RayChatMessage] = []
+    private static var chatURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SmartRayChat.json")
+    }
+    private static func loadChat() -> [RayChatMessage] {
+        guard let data = try? Data(contentsOf: chatURL) else { return [] }
+        return (try? JSONDecoder().decode([RayChatMessage].self, from: data)) ?? []
+    }
+    @Published private(set) var messages: [RayChatMessage] = RayLive.loadChat() {
+        didSet { scheduleChatSave() }
+    }
+    private var saveTask: Task<Void, Never>?
+    private func scheduleChatSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            self?.persistChat()
+        }
+    }
+    func persistChat() {
+        saveTask?.cancel(); saveTask = nil
+        do {
+            let url = Self.chatURL
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(messages).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch { NSLog("SmartRay chat save: %@", error.localizedDescription) }
+    }
+    func deleteMessage(_ id: UUID) {
+        messages.removeAll { $0.id == id }
+        if inputID == id { inputID = nil }
+        if outputID == id { outputID = nil }
+        persistChat()
+    }
     @Published private(set) var ready = false
     @Published private(set) var heardWake = false
     private var inputID: UUID?
@@ -38,6 +69,7 @@ struct RayChatMessage: Identifiable, Equatable {
     func clearChat() {
         messages.removeAll(); inputID = nil; outputID = nil; inputText = ""
         transcript = ""
+        persistChat()
     }
     private func cue(ready: Bool) {
         let rate = 24000.0
@@ -333,6 +365,7 @@ struct RayChatMessage: Identifiable, Equatable {
         if armed { startRecognition() } else { shutdown() }
     }
     func shutdown() {
+        persistChat()
         generation = UUID()
         starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
