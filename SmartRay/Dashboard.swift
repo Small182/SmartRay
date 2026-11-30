@@ -43,6 +43,7 @@ struct Dashboard: View {
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
     @State private var confirmLive = false
+    @State private var autoLiveCamera = false
     @State private var tab: RayTab = .home
     @State private var showPermission = false
     @State private var showPicker = false
@@ -78,7 +79,9 @@ struct Dashboard: View {
         .onOpenURL { url in Task { await model.handle(url) } }
         .onAppear {
             apiKey = RayGemini.key() ?? ""
-            model.onBeforeRecording = { if live.active || live.armed { live.shutdown() } }
+            model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
+            live.onPhotoCommand = { model.takePhoto() }
+            live.onVideoCommand = { model.startVideo() }
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
@@ -135,6 +138,18 @@ struct Dashboard: View {
                         ToolbarItem(placement: .cancellationAction) { Button("Закрити") { selected = nil } }
                         ToolbarItem(placement: .primaryAction) { Button(role: .destructive) { model.remove(item); selected = nil } label: { Image(systemName: "trash") } }
                     }
+            }
+        }
+        .onChange(of: live.active) { _, active in
+            if active && live.isConversation && liveVision && connected && model.streamState == .stopped {
+                autoLiveCamera = true
+                Task {
+                    await model.startCamera(askPermission: false)
+                    if !live.active && autoLiveCamera { model.stopCamera(); autoLiveCamera = false }
+                }
+            } else if !active && autoLiveCamera {
+                if model.recordingSince == nil { model.stopCamera() }
+                autoLiveCamera = false
             }
         }
         .onChange(of: model.captureButtons) { _, _ in model.updateCaptureButtons() }
@@ -333,7 +348,7 @@ struct Dashboard: View {
                             .disabled(model.recordingSince != nil || model.finishingVideo)
                     }
                     if !live.transcript.isEmpty { Text(live.transcript).textSelection(.enabled) }
-                    Text("Увімкніть камеру на головній для візуального діалогу.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Для візуального діалогу спочатку надайте дозвіл на камеру на головній. Після цього Рей може вмикати її при активації.").font(.footnote).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
                 if model.history.contains(where: { !$0.result.isEmpty }) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -438,6 +453,7 @@ struct Dashboard: View {
                 Button("Прослухати голос", systemImage: "speaker.wave.2") {
                     Task { await live.enable(wake: false, model: liveModel, voice: liveVoice, frame: { nil }, preview: true) }
                 }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
+                if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
                 Toggle("Дозволити аналіз камери у діалозі", isOn: $liveVision)
                 Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)

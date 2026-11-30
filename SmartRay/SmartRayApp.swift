@@ -190,13 +190,14 @@ final class GlassesModel: ObservableObject {
         session.stop()
     }
     func resume() { session?.resume() }
-    func startCamera() async {
+    func startCamera(askPermission: Bool = true) async {
         guard let wearables, let session, sessionState == .started, camera == nil, !requestingCamera else { return }
         requestingCamera = true
         defer { requestingCamera = false }
         let id = sessionID
         do {
             if try await wearables.checkPermissionStatus(.camera) != .granted {
+                guard askPermission else { return }
                 guard try await wearables.requestPermission(.camera) == .granted else {
                     message = "Доступ до камери відхилено."; return
                 }

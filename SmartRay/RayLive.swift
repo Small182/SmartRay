@@ -9,6 +9,9 @@ import AudioToolbox
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
+    var isConversation: Bool { active && !previewOnly }
+    var onPhotoCommand: (() -> Void)?
+    var onVideoCommand: (() -> Void)?
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
     private var socket: URLSessionWebSocketTask?
@@ -40,8 +43,9 @@ import AudioToolbox
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
             guard permission == .authorized else { status = "Немає дозволу на розпізнавання мовлення."; return }
-            guard let r = SFSpeechRecognizer(locale: Locale(identifier: "uk-UA")), r.supportsOnDeviceRecognition, r.isAvailable else {
-                status = "Локальне українське розпізнавання недоступне. Використайте ручний запуск."; return
+            let candidates = ["uk-UA", "en-US"].compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
+            guard let r = candidates.first(where: { $0.supportsOnDeviceRecognition && $0.isAvailable }) else {
+                status = "Локальне розпізнавання недоступне. Вимкніть активацію фразою та запустіть вручну."; return
             }
             recognizer = r
         }
@@ -107,6 +111,7 @@ import AudioToolbox
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
+        req.contextualStrings = ["Рей", "Привіт Рей", "Ray", "Hey Ray"]
         speechRequest = req
         status = "Очікую «Привіт, Рей»"
         recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
@@ -116,7 +121,6 @@ import AudioToolbox
                 if words.contains("рей") || words.contains("ray") {
                     self.speechRequest?.endAudio(); self.speechRequest = nil
                     self.recognition?.cancel(); self.recognition = nil
-                    AudioServicesPlaySystemSound(1104)
                     await self.open()
                 } else if error != nil || result?.isFinal == true {
                     self.speechRequest = nil
@@ -127,7 +131,10 @@ import AudioToolbox
         }
     }
     private func accept(_ pcm: Data, local: AVAudioPCMBuffer?, voiced: Bool) {
-        if armed && !active { if let local { speechRequest?.append(local) }; return }
+        if armed && !active {
+            guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { shutdown(); status = "Bluetooth-мікрофон відключено."; return }
+            if let local { speechRequest?.append(local) }; return
+        }
         guard active, ready, !previewOnly, pendingAudio < 8, let socket else { return }
         guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else {
             shutdown(); status = "Bluetooth-мікрофон відключено."; return
@@ -169,6 +176,7 @@ import AudioToolbox
                     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                     if json["setupComplete"] != nil {
                         self.ready = true; self.status = "Рей слухає"
+                        if !self.previewOnly { AudioServicesPlaySystemSound(1104) }
                         if self.previewOnly {
                             try await self.send(["realtimeInput": ["text": "Скажи: Привіт! Я Рей, твоя голосова помічниця."]], ws)
                         }
@@ -176,8 +184,11 @@ import AudioToolbox
                     if let server = json["serverContent"] as? [String: Any] {
                         if server["interrupted"] as? Bool == true { self.player?.stop(); self.player?.play() }
                         if let tr = server["inputTranscription"] as? [String: Any], let str = tr["text"] as? String {
-                            let lower = str.lowercased()
-                            if lower.contains("завершити розмову") || lower.contains("закінчити розмову") { self.endSession(); return }
+                            let words = str.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0 != "рей" }
+                            let command = words.joined(separator: " ")
+                            if ["завершити розмову","закінчити розмову","заверши розмову"].contains(command) { self.endSession(); return }
+                            if ["зроби фото","сфотографуй","зроби знімок"].contains(command) { self.onPhotoCommand?() }
+                            if ["почни запис відео","запиши відео"].contains(command) { self.onVideoCommand?(); return }
                         }
                         if let tr = server["outputTranscription"] as? [String: Any], let str = tr["text"] as? String { self.transcript += str; self.lastActivity = Date() }
                         let turn = server["modelTurn"] as? [String: Any]
