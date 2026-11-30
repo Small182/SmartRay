@@ -244,15 +244,19 @@ struct Dashboard: View {
                     HStack(alignment: .center) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Ray-Ban Meta").font(.title2.weight(.semibold))
-                            Text("Розумні окуляри").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Wayfarer · Gen 2").font(.subheadline).foregroundStyle(.secondary)
                             HStack(spacing: 6) {
                                 Circle().fill(connected ? Color.green : Color.secondary).frame(width: 8, height: 8)
                                 Text(status).font(.caption.weight(.medium))
                             }.padding(.horizontal, 10).padding(.vertical, 7).background(.thinMaterial, in: Capsule())
                         }
                         Spacer()
-                        Image(systemName: "eyeglasses").font(.system(size: 60, weight: .light)).foregroundStyle(rayBlue)
-                            .accessibilityHidden(true)
+                        Image("WayfarerGen2")
+                            .resizable().scaledToFit()
+                            .frame(width: 116, height: 76)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .accessibilityLabel("Ray-Ban Meta Wayfarer Gen 2")
                     }
                     if let error = model.sdkError {
                         Label("Локальний режим доступний. Підключення окулярів тимчасово недоступне.", systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
@@ -467,7 +471,7 @@ struct Dashboard: View {
     private var settings: some View {
         Form {
             Section("Окуляри") {
-                LabeledContent("Модель", value: "Ray-Ban Meta")
+                LabeledContent("Модель", value: "Wayfarer Gen 2")
                 LabeledContent("Стан", value: status)
                 LabeledContent("Meta AI", value: model.registered ? "Підключено" : "Не зареєстровано")
                 if let error = model.sdkError {
