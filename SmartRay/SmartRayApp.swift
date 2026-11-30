@@ -92,7 +92,8 @@ final class GlassesModel: ObservableObject {
         analysis = ""
         RayLibrary.persist(history)
     }
-    func speak(_ text: String) {
+    func speak(_ original: String) {
+        let text = RaySpokenNumbers.normalize(RayReply.spoken(original), language: RaySpeech.language)
         guard !text.isEmpty else { return }
         voiceTask?.cancel()
         geminiPlayer?.stop()

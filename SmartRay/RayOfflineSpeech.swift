@@ -108,7 +108,7 @@ enum RaySpeech {
         return stored == "piper" || (stored == "supertonic" && !RaySupertonic.available) ? "azure" : stored
     }
     static func audio(text: String, geminiVoice: String) async throws -> Data? {
-        let clean = text.replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
+        let clean = RaySpokenNumbers.normalize(text, language: language).replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[*_#~]+"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

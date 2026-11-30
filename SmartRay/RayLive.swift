@@ -342,7 +342,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             var setup: [String: Any] = [
                 "model": "models/" + liveModel,
                 "generationConfig": ["responseModalities": ["AUDIO"], "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]],
-                "systemInstruction": ["parts": [["text": RayReply.style + " Для явного запиту про те, що користувач бачить, обов’язково викликай inspect_scene перед відповіддю. Не вигадуй, що камера вже показала. Для інших запитів не викликай камеру. " + RayContext.instruction(search: false)]]],
+                "systemInstruction": ["parts": [["text": RayReply.style + " Для явного запиту про те, що користувач бачить, обов’язково викликай inspect_scene перед відповіддю. Не вигадуй, що камера вже показала. Для інших запитів не викликай камеру. Якщо доступний search_web, використовуй його для актуальних фактів. " + RayContext.instruction(search: false)]]],
                 "inputAudioTranscription": [:], "outputAudioTranscription": [:]
             ]
             if !previewOnly {
@@ -351,7 +351,15 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     "description": "Only when the user explicitly asks to look at, identify, read or search what they see. Take one current photo from their glasses. Never take pictures for unrelated questions.",
                     "parameters": ["type": "OBJECT", "properties": ["question": ["type": "STRING", "description": "The actual user's visual question"]], "required": ["question"]]
                 ]
-                setup["tools"] = [["functionDeclarations": [declaration]]]
+                var declarations = [declaration]
+                if RayContext.searchEnabled {
+                    declarations.append([
+                        "name": "search_web",
+                        "description": "Search current facts, news, weather, prices and other information requested by the user. Do not use for ordinary conversation.",
+                        "parameters": ["type": "OBJECT", "properties": ["question": ["type": "STRING"]], "required": ["question"]]
+                    ])
+                }
+                setup["tools"] = [["functionDeclarations": declarations]]
             }
             try await send(["setup": setup], ws)
         } catch { endSession(); status = "Не вдалося відкрити Gemini Live."; return }
@@ -475,6 +483,20 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         catch { result = "Не вдалося отримати або проаналізувати знімок: " + error.localizedDescription }
                     } else { result = "Знімок дозволений лише для явного запиту користувача про те, що він бачить." }
                 }
+                if name == "search_web" && RayContext.searchEnabled {
+                    let args = call["args"] as? [String: Any]
+                    let question = args?["question"] as? String ?? ""
+                    if !question.isEmpty {
+                        self.status = "Рей шукає…"
+                        let news = question.lowercased().contains("новин") || question.lowercased().contains("news")
+                        if let hits = try? await RayTavily.search(question, news: news), !hits.isEmpty {
+                            result = hits.map { "\($0.title): \($0.content)" }.joined(separator: "\n")
+                        } else {
+                            result = await RayWebSearch.search(question)
+                            if result.isEmpty { result = "Актуальний пошук недоступний. Не вигадуй дані." }
+                        }
+                    }
+                }
                 responses.append(["id": callID, "name": name, "response": ["result": result]])
             }
             guard !Task.isCancelled, self.liveToolID == id, self.socket === ws else { return }
@@ -589,7 +611,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     }
     // Keep Piper synthesis one sentence ahead of playback. The audio engine stays active.
     // Architecture inspired by OpenVision's ordered speech queue; Ukrainian Piper is retained.
-    private func speakGroqReply(_ text: String, generation id: UUID) async throws {
+    private func speakGroqReply(_ original: String, generation id: UUID) async throws {
+        let text = RaySpokenNumbers.normalize(original, language: RaySpeech.language)
+        guard !text.isEmpty else { return }
         let provider = RaySpeech.provider
         var chunks: [String] = []
         if provider == "supertonic" || provider == "azure" {
