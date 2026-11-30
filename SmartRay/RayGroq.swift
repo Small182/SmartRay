@@ -76,10 +76,31 @@ enum RayGroq {
         tag("data"); u32(UInt32(pcm.count)); data.append(pcm)
         return data
     }
+    private static func needsSearch(_ prompt: String) -> Bool {
+        let text = prompt.lowercased()
+        return ["новин", "погод", "прогноз", "актуальн", "останні", "останнє", "сьогодні", "зараз", "завтра", "курс валют", "курс долар", "курс євро", "ціна", "ціни", "коштує", "розклад", "пошукай", "знайди", "в інтернеті", "в мережі", "перевір", "результат матчу"].contains { text.contains($0) }
+    }
+    private static func refersToImage(_ prompt: String) -> Bool {
+        let text = prompt.lowercased()
+        return ["що я бачу", "що переді мною", "на фото", "на зображенні", "на екрані", "цей предмет", "цього предмета", "цей товар", "цього товару", "цієї речі", "ця річ", "це за", "що це", "цей текст", "цю річ", "цю модель", "цей пристрій", "на етикетці"].contains { text.contains($0) }
+    }
     static func answer(prompt: String, image: UIImage? = nil, history: [RayChatMessage] = []) async throws -> String {
+        let search = RayContext.searchEnabled
+        if search && needsSearch(prompt) {
+            var query = prompt
+            if let image, refersToImage(prompt) {
+                let description = try await completion(prompt: "Опиши видимий об’єкт, назву, маркування та інші ознаки, потрібні для пошуку за запитом: " + prompt, image: image, history: [], search: false, forceSearch: false)
+                query += "\nОпис кадру (може бути неточним, перевір його): " + description
+            }
+            return try await completion(prompt: query, image: nil, history: history, search: true, forceSearch: true)
+        }
+        return try await completion(prompt: prompt, image: image, history: history, search: search && image == nil, forceSearch: false)
+    }
+    private static func completion(prompt: String, image: UIImage?, history: [RayChatMessage], search: Bool, forceSearch: Bool) async throws -> String {
         var req = try request("chat/completions")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var messages: [[String: Any]] = [["role": "system", "content": "Ти Рей, голосова помічниця. Відповідай українською, коротко та точно. Не вигадуй актуальні дані. " + RayContext.instruction(search: false)]]
+        if search { req.timeoutInterval = 90 }
+        var messages: [[String: Any]] = [["role": "system", "content": "Ти Рей, голосова помічниця. Відповідай українською, коротко та точно. Не вигадуй актуальні дані. " + RayContext.instruction(search: search, searchTool: "Browser Search")]]
         for item in history.suffix(8) {
             messages.append(["role": item.user ? "user" : "assistant", "content": String(item.text.prefix(2500))])
         }
@@ -92,6 +113,10 @@ enum RayGroq {
         } else { messages.append(["role": "user", "content": prompt]) }
         var body: [String: Any] = ["model": image == nil ? textModel : visionModel, "messages": messages, "max_completion_tokens": 1536]
         if image == nil { body["reasoning_effort"] = "low" }
+        if search {
+            body["tools"] = [["type": "browser_search"]]
+            body["tool_choice"] = forceSearch ? "required" : "auto"
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let json = try await response(req)
         let choices = json["choices"] as? [[String: Any]]

@@ -4,7 +4,7 @@ import SwiftUI
 
 enum RayContext {
     static var searchEnabled: Bool { UserDefaults.standard.object(forKey: "webSearch") as? Bool ?? true }
-    static func instruction(search: Bool? = nil) -> String {
+    static func instruction(search: Bool? = nil, searchTool: String = "Google Search") -> String {
         let now = Date()
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "uk_UA")
@@ -18,7 +18,7 @@ enum RayContext {
             text += " Приблизне місце користувача на момент оновлення: \(city). Використовуй для локальних запитів, якщо користувач не вказав інше місто."
         } else { text += " Місцезнаходження не надано. Для локальних запитів уточни місто, якщо його не названо." }
         if search ?? searchEnabled {
-            text += " Використовуй Google Search для актуальної погоди, прогнозів, новин, цін, розкладів та перевірки невідомих предметів або фактів. Не вигадуй свіжі дані; якщо пошук недоступний, повідом про це. Назви джерело та час актуальності, якщо відомі."
+            text += " Використовуй \(searchTool) для актуальної погоди, прогнозів, новин, цін, розкладів та перевірки невідомих предметів або фактів. Не вигадуй свіжі дані; якщо пошук недоступний, повідом про це. Назви джерело та час актуальності, якщо відомі."
         } else { text += " Пошук в інтернеті вимкнено. Не стверджуй, що маєш актуальні дані, якщо не можеш їх перевірити." }
         return text
     }

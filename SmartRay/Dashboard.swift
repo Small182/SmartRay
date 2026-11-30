@@ -748,7 +748,7 @@ struct Dashboard: View {
                     Text("Gemini Live").tag("gemini")
                     Text("SmartRay Live · Groq").tag("groq")
                 }
-                Text("Groq: Whisper українською, GPT-OSS / Qwen, вибраний синтезатор мовлення. Кадр передається лише на репліку, якщо камера ввімкнена. Інтернет-пошук у Groq ще не підключено. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
+                Text("Groq: Whisper українською, GPT-OSS / Qwen, вибраний синтезатор мовлення. Кадр передається лише на репліку, якщо камера ввімкнена. Для актуальних запитів використовується Browser Search. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
                 Picker("Модель Live", selection: $liveModel) {
                     Text("Gemini 3.8 Live").tag("gemini-3.8-live")
                     Text("Gemini 3.8 Live · Extended Thinking").tag("gemini-3.8-live-extended-thinking")
@@ -838,7 +838,7 @@ struct Dashboard: View {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Google Search використовується для актуальних запитів. До Gemini передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів: Google Search у Gemini або Browser Search у Groq (GPT-OSS). До AI передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
