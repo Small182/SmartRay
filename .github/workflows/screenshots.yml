@@ -1,11 +1,5 @@
 name: iOS Simulator Screenshots
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/screenshots.yml'
-      - 'SmartRay/**'
-      - 'project.yml'
   workflow_dispatch:
 permissions:
   contents: read
