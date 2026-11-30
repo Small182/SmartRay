@@ -36,6 +36,10 @@ final class GlassesModel: ObservableObject {
     @Published var cameraAuthorized = false
     @Published var previewEnabled = false
     @Published var lastPhotoSize = ""
+    @Published var captureStatus = ""
+    @Published var captureProgress: Double?
+    @Published var lastCaptureTime = ""
+    @AppStorage("photoPreset") var photoPreset = "balanced"
     private var stillCamera: MWDATCamera.Camera?
     private var stillID = UUID()
     private var stillResult: Result<Data, Error>?
@@ -423,23 +427,27 @@ final class GlassesModel: ObservableObject {
     func analyzeCamera() async {
         guard !photoPending, !analyzing, recordingSince == nil else { return }
         do {
-            let data = try await captureStill()
+            let data = try await captureStill(forAnalysis: true)
             guard let image = UIImage(data: data) else { throw RayGemini.failure("Не вдалося відкрити фото.") }
             await recognize(image)
         } catch { message = error.localizedDescription }
     }
-    private func captureStill() async throws -> Data {
+    private func captureStill(forAnalysis: Bool = false) async throws -> Data {
         guard let wearables, let session, sessionState == .started, !photoPending, !requestingCamera, recordingSince == nil else {
             throw RayGemini.failure("Камера зайнята або окуляри не підключені.")
         }
         photoPending = true
+        captureStatus = "Підготовка камери…"; captureProgress = nil
+        let requestedAt = Date()
+        var shutterAt: Date?
+        let preset = forAnalysis ? "balanced" : photoPreset
         let id = sessionID
         let token = UUID(); stillID = token; stillResult = nil
         let resumePreview = previewEnabled
         defer {
             stillID = UUID(); stillTokens.clear()
             stillCamera?.photo.stop(); stillCamera?.stop(); stillCamera = nil
-            photoPending = false
+            photoPending = false; captureProgress = nil; captureStatus = ""
             if resumePreview && previewEnabled && sessionID == id && sessionState == .started {
                 Task { try? await Task.sleep(for: .milliseconds(350)); if previewEnabled { await startCamera(askPermission: false) } }
             }
@@ -472,11 +480,26 @@ final class GlassesModel: ObservableObject {
                 self.stillResult = .failure(error)
             }
         }.store(in: stillTokens)
+        photo.transferProgressPublisher.listen { [weak self] progress in
+            let received = Double(progress.bytesReceived)
+            let total = Double(progress.totalBytes)
+            Task { @MainActor in
+                guard let self, self.stillID == token, self.stillResult == nil else { return }
+                self.captureStatus = "Передавання фото…"
+                if total > 0 { self.captureProgress = min(1, max(0, received / total)) }
+            }
+        }.store(in: stillTokens)
         photo.statePublisher.listen { [weak self] state in
             Task { @MainActor in
                 guard let self, self.stillID == token, self.stillResult == nil else { return }
-                if state == .started {
-                    photo.capturePhoto(resolution: .full, quality: .high)
+                if state == .started, shutterAt == nil {
+                    shutterAt = Date()
+                    self.captureStatus = "Отримання фото…"
+                    switch preset {
+                    case "full": photo.capturePhoto(resolution: .full, quality: .high)
+                    case "fast": photo.capturePhoto(resolution: .medium, quality: .low)
+                    default: photo.capturePhoto(resolution: .large, quality: .medium)
+                    }
                     if self.captureSounds { AudioServicesPlaySystemSound(1108) }
                 }
             }
@@ -487,6 +510,9 @@ final class GlassesModel: ObservableObject {
             if let result = stillResult {
                 let data = try result.get()
                 if let image = UIImage(data: data), let cg = image.cgImage { lastPhotoSize = "\(cg.width) × \(cg.height)" }
+                let elapsed = Date().timeIntervalSince(requestedAt)
+                let setup = shutterAt?.timeIntervalSince(requestedAt) ?? 0
+                lastCaptureTime = String(format: "%.1f с · підготовка %.1f с · %.2f МБ", elapsed, setup, Double(data.count) / 1_000_000)
                 return data
             }
             try await Task.sleep(for: .milliseconds(100))
@@ -500,13 +526,13 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            message = "Фото збережено в SmartRay. Дозвіл на системну галерею не надано."; return
+            return
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
-            message = "Фото збережено."
+
         } catch { message = error.localizedDescription }
     }
     func recognize(_ image: UIImage) async {

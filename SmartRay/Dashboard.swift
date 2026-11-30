@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 import MWDATCore
 import MWDATCamera
 
@@ -8,8 +9,22 @@ struct RayEntry: Identifiable, Codable, Hashable {
     let date: Date
     let result: String
     var image: UIImage? { UIImage(contentsOfFile: RayLibrary.folder.appendingPathComponent(id.uuidString + ".jpg").path) }
+    var thumbnail: UIImage? {
+        let url = RayLibrary.folder.appendingPathComponent(id.uuidString + ".jpg")
+        if let cached = RayLibrary.thumbnails.object(forKey: id.uuidString as NSString) { return cached }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 400
+              ] as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cg)
+        RayLibrary.thumbnails.setObject(image, forKey: id.uuidString as NSString)
+        return image
+    }
 }
 enum RayLibrary {
+    static let thumbnails = NSCache<NSString, UIImage>()
     static var folder: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SmartRayLibrary", isDirectory: true) }
     static var index: URL { folder.appendingPathComponent("index.json") }
     static func load() -> [RayEntry] {
@@ -35,6 +50,7 @@ enum RayLibrary {
         catch { NSLog("SmartRay gallery index: %@", error.localizedDescription) }
     }
     static func remove(_ item: RayEntry) {
+        thumbnails.removeObject(forKey: item.id.uuidString as NSString)
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(item.id.uuidString + ".jpg"))
     }
 }
@@ -293,8 +309,14 @@ struct Dashboard: View {
                     }
                     Toggle("Постійна трансляція", isOn: Binding(get: { model.previewEnabled }, set: { model.setPreview($0) }))
                         .disabled(!connected || model.requestingCamera || model.photoPending || model.recordingSince != nil)
-                    if model.photoPending { ProgressView("Отримання фото…").font(.caption) }
-                    if !model.lastPhotoSize.isEmpty { Text("Останнє фото: " + model.lastPhotoSize).font(.caption).foregroundStyle(.secondary) }
+                    if model.photoPending {
+                        if let progress = model.captureProgress {
+                            ProgressView(value: progress) {
+                                HStack { Text(model.captureStatus); Spacer(); Text(progress.formatted(.percent.precision(.fractionLength(0)))) }
+                            }.font(.caption)
+                        } else { ProgressView(model.captureStatus).font(.caption) }
+                    }
+
                     if let start = model.recordingSince { HStack { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red); Text(model.audioStatus).font(.caption).foregroundStyle(.secondary) } }
                     HStack(spacing: 8) {
                         quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!connected || model.photoPending || model.requestingCamera || model.recordingSince != nil || model.analyzing)
@@ -302,8 +324,39 @@ struct Dashboard: View {
                         quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { model.toggleVideo() }.disabled(!connected || model.finishingVideo || model.photoPending || model.requestingCamera || model.analyzing)
                     }
                 }.rayCard()
+                recentGallery
             }.padding(20)
         }.background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var recentGallery: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Галерея").font(.headline)
+                Spacer()
+                Button("Більше") { tab = .gallery }.font(.subheadline)
+            }
+            if model.history.isEmpty {
+                Text("Тут з’являться останні фото").font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 76)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(Array(model.history.prefix(3))) { item in
+                        Button { selected = item } label: {
+                            GeometryReader { geo in
+                                if let image = item.thumbnail {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                                } else {
+                                    Color.secondary.opacity(0.15).overlay(Image(systemName: "photo"))
+                                }
+                            }.aspectRatio(1, contentMode: .fit)
+                             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }.rayCard()
     }
 
     private var assistant: some View {
@@ -393,7 +446,7 @@ struct Dashboard: View {
                             Button { selected = item } label: {
                                 ZStack(alignment: .bottomTrailing) {
                                     GeometryReader { geo in
-                                        if let image = item.image {
+                                        if let image = item.thumbnail {
                                             Image(uiImage: image).resizable().scaledToFill().frame(width: geo.size.width, height: geo.size.height).clipped()
                                         } else {
                                             Color.secondary.opacity(0.15).overlay(Image(systemName: "photo"))
@@ -486,6 +539,14 @@ struct Dashboard: View {
                 Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Камера") {
+                Picker("Якість фото", selection: $model.photoPreset) {
+                    Text("Швидка · 720p").tag("fast")
+                    Text("Збалансована · 1080p").tag("balanced")
+                    Text("Максимальна · Full").tag("full")
+                }
+                Text("Роздільна здатність залежить від окулярів. Для аналізу використовується збалансований режим.").font(.footnote).foregroundStyle(.secondary)
+                if !model.lastPhotoSize.isEmpty { LabeledContent("Останнє фото", value: model.lastPhotoSize) }
+                if !model.lastCaptureTime.isEmpty { Text(model.lastCaptureTime).font(.caption).foregroundStyle(.secondary) }
                 Toggle("Кнопка окулярів", isOn: $model.captureButtons)
                 Toggle("Звуки зйомки", isOn: $model.captureSounds)
                 LabeledContent("Події кнопки", value: model.inputStatus)
