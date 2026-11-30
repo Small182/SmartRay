@@ -439,7 +439,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     else {
                         self.status = "Рей думає · локально"
                         var image: UIImage?
-                        if RayLocalAI.refersToImage(question) {
+                        let needsImage = try await RayLocalAI.shared.requiresNewImage(question, history: history)
+                        try Task.checkCancellation()
+                        if needsImage {
                             self.status = "Рей робить знімок…"
                             do {
                                 if let captured = try await self.frameProvider?() {
@@ -453,7 +455,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                                 answer = "Не вдалося зробити знімок з окулярів. " + error.localizedDescription
                             }
                         }
-                        if image != nil || !RayLocalAI.refersToImage(question) {
+                        if image != nil || !needsImage {
                             answer = try await RayLocalAI.shared.answer(question, image: image, history: history)
                         }
                     }

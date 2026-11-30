@@ -538,7 +538,11 @@ final class GlassesModel: ObservableObject {
             }
         }
         guard sessionState == .started else { throw RayError.failure("Не вдалося підключити окуляри. Перевірте з’єднання.") }
+        // A chat request owns a single still capture, never a persistent preview.
+        previewEnabled = false
         let data = try await captureStill(forAnalysis: true)
+        try await waitForPhotoStop()
+        try Task.checkCancellation()
         defer { stillResult = nil }
         guard let image = UIImage(data: data) else { throw RayError.failure("Не вдалося прочитати знімок.") }
         return image

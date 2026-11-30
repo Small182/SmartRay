@@ -134,11 +134,11 @@ enum RayError {
         return result.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func generate(_ prompt: String, image: UIImage? = nil, history: [RayChatMessage] = []) async throws -> String {
+    private func generate(_ prompt: String, image: UIImage? = nil, history: [RayChatMessage] = [], routing: Bool = false) async throws -> String {
         guard UIApplication.shared.applicationState != .background else { throw RayError.failure("Локальний AI потребує відкритого SmartRay.") }
         let model = try await load(image == nil ? Self.textID : Self.modelID)
         try Task.checkCancellation()
-        var chat: [Chat.Message] = [.init(role: .system, content: RayReply.style + " " + RayContext.instruction(search: RayContext.searchEnabled, searchTool: "надані застосунком матеріали пошуку") + " Ти не можеш самостійно викликати пошуковий API. Використовуй лише надані матеріали.")]
+        var chat: [Chat.Message] = [.init(role: .system, content: routing ? "Classify the user request. Output exactly CAMERA or TEXT. CAMERA only if answering requires a NEW image of what the user is currently looking at in the physical world. TEXT for general knowledge, web search, previous answers, reading supplied text and ambiguous references. Never request the camera without a clear visual need." : RayReply.style + " " + RayContext.instruction(search: RayContext.searchEnabled, searchTool: "надані застосунком матеріали пошуку") + " Ти не можеш самостійно викликати пошуковий API. Використовуй лише надані матеріали.")]
         if image == nil {
             for message in history.suffix(6) {
                 chat.append(.init(role: message.user ? .user : .assistant, content: String(message.text.prefix(1000))))
@@ -156,7 +156,7 @@ enum RayError {
         let input = UserInput(chat: chat, processing: .init(resize: image == nil ? nil : CGSize(width: 384, height: 384)))
         let stream = try await model.perform { (context: ModelContext) in
             let prepared = try await context.processor.prepare(input: input)
-            return try MLXLMCommon.generate(input: prepared, parameters: GenerateParameters(maxTokens: 180, temperature: 0.35), context: context)
+            return try MLXLMCommon.generate(input: prepared, parameters: GenerateParameters(maxTokens: routing ? 8 : 180, temperature: routing ? 0 : 0.35), context: context)
         }
         var output = ""
         var iterator = stream.makeAsyncIterator()
@@ -215,8 +215,19 @@ enum RayError {
         let lower = prompt.lowercased()
         return ["новин","погод","прогноз","актуальн","сьогодні","зараз","завтра","ціна","ціни","коштує","курс","розклад","пошукай","знайди","в інтернеті","перевір","weather","news","today","latest","search"].contains { lower.contains($0) }
     }
-    static func refersToImage(_ prompt: String) -> Bool {
+    // A deterministic fast path for unambiguous visual requests, then local semantic
+    // classification for natural paraphrases. Never send routing prompts to a cloud AI.
+    func requiresNewImage(_ prompt: String, history: [RayChatMessage] = []) async throws -> Bool {
         let lower = prompt.lowercased()
-        return ["що я бачу","що ти бачиш","ти бачиш","бачиш щось","що видно","що переді мною","що це","подивись","подивися","поглянь","глянь","прочитай","що написано","на фото","знімок","в руках","цей предмет","цей товар","цей пристрій","що зображено","розпізнай","what is this","what do you see","look at","can you see"].contains { lower.contains($0) }
+        let explicit = ["що я бачу","що ти бачиш","ти бачиш","бачиш щось","що видно","що переді мною","що це переді мною","подивись на знімок","що в мене в руках","що у мене в руках","що написано на","що зображено","what do you see","what am i looking at","can you see"]
+        if explicit.contains(where: { lower.contains($0) }) { return true }
+        guard ready, !preparing, !generating else { return false }
+        // Obvious nonvisual requests need no second inference.
+        if Self.needsSearch(prompt) && !["це","цей","ця","тут","бач","переді","подив","знімок","фото","поглянь"].contains(where: { lower.contains($0) }) { return false }
+        generating = true
+        defer { generating = false }
+        let context = history.suffix(2).map { "\($0.user ? "User" : "Assistant"): \($0.text.prefix(250))" }.joined(separator: "\n")
+        let result = try await generate("Previous conversation (context only):\n\(context)\nCurrent user request: \(prompt)\nDoes this require a NEW camera photo? CAMERA or TEXT.", routing: true)
+        return result.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "CAMERA"
     }
 }
