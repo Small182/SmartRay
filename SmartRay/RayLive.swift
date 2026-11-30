@@ -19,6 +19,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
+    @Published private(set) var timing = "—"
     private static var chatURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SmartRayChat.json")
     }
@@ -395,7 +396,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if voiced { localSilentBytes = 0; localVoicedBytes += pcm.count }
         else { localSilentBytes += pcm.count }
         let waiting = armed && !active
-        if localSilentBytes >= (waiting ? 19200 : 38400) || localPCM.count >= (waiting ? 128000 : 640000) {
+        if localSilentBytes >= (waiting ? 19200 : 25600) || localPCM.count >= (waiting ? 128000 : 640000) {
             let data = localPCM
             let enoughSpeech = localVoicedBytes >= 6400
             localPCM.removeAll(); localSilentBytes = 0; localVoicedBytes = 0
@@ -428,6 +429,22 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         localPCM.removeAll(); localPreRoll.removeAll()
         localTask = Task { [weak self] in
             guard let self else { return }
+            let began = Date()
+            var speechTime: Double = 0, routeTime: Double = 0, photoTime: Double = 0, answerTime: Double = 0
+            var earlyTask: Task<Void, Error>?
+            var earlyText = ""
+            let (sentences, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let earlyListener = Task { @MainActor in
+                for await sentence in sentences {
+                    guard !Task.isCancelled, self.generation == id else { return }
+                    earlyText = sentence
+                    self.speaking = true; self.speechPaused = false
+                    self.status = "Рей відповідає…"
+                    earlyTask = Task { try await self.speakLocalReply(sentence, generation: id) }
+                    return
+                }
+            }
+            defer { continuation.finish(); earlyListener.cancel(); earlyTask?.cancel() }
             let backgroundID = UIApplication.shared.beginBackgroundTask(withName: "SmartRay voice turn") { [weak self] in
                 Task { @MainActor in
                     guard let self, self.generation == id else { return }
@@ -437,6 +454,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             defer { if backgroundID != .invalid { UIApplication.shared.endBackgroundTask(backgroundID) } }
             defer {
                 if self.generation == id {
+                    self.speaking = false; self.speechPaused = false
                     self.localBusy = false
                     self.localTask = nil
                     self.lastActivity = Date()
@@ -453,6 +471,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     self.status = "Розпізнавання мовлення…"
                     var question = prompt ?? ""
                     if let pcm { question = try await RayLocalAI.shared.transcribe(pcm) }
+                    speechTime = Date().timeIntervalSince(began)
                     try Task.checkCancellation()
                     guard self.generation == id, !question.isEmpty else { return }
                     let history = self.messages
@@ -465,12 +484,16 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     else {
                         self.status = "Рей думає · локально"
                         var image: UIImage?
+                        let routeStart = Date()
                         let needsImage = try await RayLocalAI.shared.requiresNewImage(question, history: history)
+                        routeTime = Date().timeIntervalSince(routeStart)
                         try Task.checkCancellation()
                         if needsImage {
                             self.status = "Рей робить знімок…"
                             do {
+                                let photoStart = Date()
                                 if let captured = try await self.frameProvider?(question) {
+                                    photoTime = Date().timeIntervalSince(photoStart)
                                     image = captured
                                     self.status = "Рей аналізує знімок…"
                                 } else {
@@ -482,19 +505,29 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                             }
                         }
                         if image != nil || !needsImage {
-                            answer = try await RayLocalAI.shared.answer(question, image: image, history: history)
+                            let answerStart = Date()
+                            answer = try await RayLocalAI.shared.answer(question, image: image, history: history, onFirst: { sentence in continuation.yield(sentence) })
+                            answerTime = Date().timeIntervalSince(answerStart)
                         }
                     }
                     try Task.checkCancellation()
                     guard self.generation == id else { return }
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 }
+                continuation.finish()
+                await earlyListener.value
+                self.timing = String(format: "Голос %.1f с · маршрут %.1f с · фото %.1f с · AI/пошук %.1f с", speechTime, routeTime, photoTime, answerTime)
                 self.status = "Рей відповідає · локально"
                 self.speaking = true
-                self.speechPaused = false
+                if earlyTask == nil { self.speechPaused = false }
                 defer { if self.generation == id { self.speaking = false; self.speechPaused = false } }
                 if wakeAcknowledgement { try await Task.sleep(for: .milliseconds(280)) }
-                try await self.speakLocalReply(RayReply.spoken(answer), generation: id)
+                var remaining = RayReply.spoken(answer)
+                if let earlyTask {
+                    try await earlyTask.value
+                    if remaining.hasPrefix(earlyText) { remaining = String(remaining.dropFirst(earlyText.count)).trimmingCharacters(in: .whitespacesAndNewlines) }
+                }
+                try await self.speakLocalReply(remaining, generation: id)
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
                 guard self.generation == id else { return }
@@ -616,6 +649,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if armed { startRecognition() } else { shutdown() }
     }
     func shutdown() {
+        RayLocalAI.shared.releaseCache()
         if !RayActions.shared.needsOpen { RayActions.shared.cancelPending() }
         persistChat()
         localTask?.cancel(); localTask = nil; localBusy = false

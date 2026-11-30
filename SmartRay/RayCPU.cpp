@@ -20,38 +20,57 @@ void ray_cpu_string_free(char *text) { std::free(text); }
 static bool cancelled(void *flag) { return flag && static_cast<std::atomic_bool *>(flag)->load(); }
 static bool loading(float, void *flag) { return !cancelled(flag); }
 
-// The Qwen3-VL Instruct model is decoded only on CPU. No Metal offload.
+// A single cached model, protected by a mutex. Contexts remain per request.
+static std::mutex model_mutex;
+static std::unique_ptr<llama_model, decltype(&llama_model_free)> cached_model(nullptr, llama_model_free);
+static std::string cached_path;
+static bool cached_gpu = false;
+int ray_cpu_gpu_available(void) { ray_cpu_initialize(); return llama_supports_gpu_offload() ? 1 : 0; }
+void ray_cpu_release(int gpu_only) {
+    std::lock_guard<std::mutex> lock(model_mutex);
+    if (!gpu_only || cached_gpu) { cached_model.reset(); cached_path.clear(); cached_gpu = false; }
+}
+
 char *ray_cpu_generate(const char *model_path, const char *projector, const char *prompt,
                        const uint8_t *jpeg, size_t jpeg_len, int max_tokens,
-                       int threads, void *flag, int *status) {
+                       int threads, int gpu, void *flag, int *status,
+                       void (*progress)(const char *, size_t, void *), void *progress_data) {
     if (!status) return nullptr;
     *status = 1;
     if (!model_path || !prompt || cancelled(flag)) return nullptr;
     try {
         ray_cpu_initialize();
-        auto mp = llama_model_default_params();
-        ggml_backend_dev_t cpu_only[] = {nullptr};
-        mp.devices = cpu_only;
-        mp.n_gpu_layers = 0;
-        mp.progress_callback = loading;
-        mp.progress_callback_user_data = flag;
-        std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
-            llama_model_load_from_file(model_path, mp), llama_model_free);
-        if (!model) return nullptr;
+        std::lock_guard<std::mutex> lock(model_mutex);
+        if (cancelled(flag)) { *status = 6; return nullptr; }
+        const bool use_gpu = gpu != 0 && llama_supports_gpu_offload();
+        if (!cached_model || cached_path != model_path || cached_gpu != use_gpu) {
+            cached_model.reset(); cached_path.clear(); cached_gpu = false;
+            auto mp = llama_model_default_params();
+            ggml_backend_dev_t cpu_only[] = {nullptr};
+            if (!use_gpu) mp.devices = cpu_only;
+            mp.n_gpu_layers = use_gpu ? -1 : 0;
+            mp.progress_callback = loading;
+            mp.progress_callback_user_data = flag;
+            cached_model.reset(llama_model_load_from_file(model_path, mp));
+            if (!cached_model) { *status = cancelled(flag) ? 6 : 1; return nullptr; }
+            cached_path = model_path;
+            cached_gpu = use_gpu;
+        }
+        auto *model = cached_model.get();
         auto cp = llama_context_default_params();
         cp.n_ctx = 4096;
         cp.n_batch = 128;
         cp.n_ubatch = 128;
         cp.n_threads = std::clamp(threads, 1, 4);
         cp.n_threads_batch = cp.n_threads;
-        cp.offload_kqv = false;
-        cp.op_offload = false;
+        cp.offload_kqv = use_gpu;
+        cp.op_offload = use_gpu;
         cp.abort_callback = cancelled;
         cp.abort_callback_data = flag;
         std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
-            llama_init_from_model(model.get(), cp), llama_free);
+            llama_init_from_model(model, cp), llama_free);
         if (!ctx) { *status = 2; return nullptr; }
-        const auto *vocab = llama_model_get_vocab(model.get());
+        const auto *vocab = llama_model_get_vocab(model);
         std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(
             llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
         if (!batch) { *status = 2; return nullptr; }
@@ -59,14 +78,14 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
         const int output_limit = std::clamp(max_tokens, 1, 384);
         if (jpeg && jpeg_len > 0) {
             auto vp = mtmd_context_params_default();
-            vp.use_gpu = false;
+            vp.use_gpu = use_gpu;
             vp.n_threads = cp.n_threads;
             vp.warmup = false;
-            vp.image_max_tokens = 384;
+            vp.image_max_tokens = use_gpu ? 1024 : 640;
             vp.progress_callback = loading;
             vp.progress_callback_user_data = flag;
             std::unique_ptr<mtmd_context, decltype(&mtmd_free)> vision(
-                mtmd_init_from_file(projector, model.get(), vp), mtmd_free);
+                mtmd_init_from_file(projector, model, vp), mtmd_free);
             if (!vision || !mtmd_support_vision(vision.get())) { *status = 3; return nullptr; }
             auto decoded = mtmd_helper_bitmap_init_from_buf(vision.get(), jpeg, jpeg_len, false, mtmd_helper_init_opt_default());
             std::unique_ptr<mtmd_bitmap, decltype(&mtmd_bitmap_free)> bitmap(decoded.bitmap, mtmd_bitmap_free);
@@ -103,7 +122,10 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
             if (llama_vocab_is_eog(vocab, token)) break;
             char piece[1024];
             int n = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-            if (n > 0) out.append(piece, n);
+            if (n > 0) {
+                out.append(piece, n);
+                if (progress && (i % 4 == 0 || std::memchr(piece, '.', n) || std::memchr(piece, '?', n) || std::memchr(piece, '!', n))) progress(out.data(), out.size(), progress_data);
+            }
             if (past >= (llama_pos)llama_n_ctx(ctx.get()) - 1) break;
             llama_batch_ext_clear(batch.get());
             int index = llama_batch_ext_add_token(batch.get(), 0, token);
@@ -113,6 +135,7 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
             if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { *status = cancelled(flag) ? 6 : 13; return nullptr; }
         }
         if (cancelled(flag)) { *status = 6; return nullptr; }
+        if (progress && !out.empty()) progress(out.data(), out.size(), progress_data);
         *status = 0;
         return strdup(out.c_str());
     } catch (...) { *status = 7; return nullptr; }

@@ -84,6 +84,7 @@ struct Dashboard: View {
     @State private var confirmRemoveModels = false
     @StateObject private var location = RayLocation()
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("rayUseGPU") private var useGPU = true
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
     @State private var azureKey = ""
@@ -165,6 +166,7 @@ struct Dashboard: View {
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorBattery() } }
         .onOpenURL { url in Task { await model.handle(url) } }
         .onChange(of: scenePhase) { _, phase in
+            localAI.foregroundChanged(phase == .active)
             if phase != .active { live.persistChat() }
             if phase == .active && shareCity && screenshotMode == nil { location.refresh() }
         }
@@ -798,8 +800,11 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Чат", value: localAI.largeSelected ? "Qwen3-VL 4B · CPU" : "Qwen3-VL 2B · CPU")
-                LabeledContent("Камера", value: "Qwen3-VL 2B")
+                LabeledContent("Чат і камера", value: localAI.largeSelected ? "Qwen3-VL 4B" : "Qwen3-VL 2B")
+                Toggle("Прискорення Metal на екрані", isOn: $useGPU)
+                    .disabled(!localAI.gpuAvailable)
+                LabeledContent("Останній рушій", value: localAI.backend)
+                Text("У фоні — CPU. Якщо Metal недоступний або повертає помилку, використовується CPU.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: localAI.enhancedSpeech ? "Whisper Tiny / Small" : "Whisper Tiny / Base")
                 LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
@@ -842,6 +847,7 @@ struct Dashboard: View {
                 LabeledContent("Подія окулярів", value: model.inputStatus)
                 Text("Для економії батареї вимкни голосову активацію та залиш дотик. Спочатку підключи окуляри й надай дозвіл на мікрофон. Події у фоні залежать від SDK та прошивки.").font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Стан асистента", value: live.status)
+                Text(live.timing).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Button("Почати очікування фрази") {
                     startChat(waitForWake: true)
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
