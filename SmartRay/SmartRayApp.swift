@@ -18,7 +18,7 @@ struct SmartRayApp: App {
 @MainActor
 final class GlassesModel: ObservableObject {
     @AppStorage("aiProvider") var aiProvider = "gemini"
-    @AppStorage("geminiModel") var geminiModel = "gemini-2.5-flash"
+    @AppStorage("geminiModel") var geminiModel = "gemini-3.5-flash-lite"
     @AppStorage("captureButtons") var captureButtons = true
     @AppStorage("captureSounds") var captureSounds = true
     @Published var inputStatus = "Не підключено"
