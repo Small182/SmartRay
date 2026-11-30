@@ -4,28 +4,39 @@ import Security
 // Independent implementation inspired by OpenVision's web-search fallback.
 // HTML search is unofficial and may be unavailable or rate limited.
 enum RayWebSearch {
-    static func search(_ query: String) async -> String {
+    private static func plain(_ raw: String) -> String {
+        var value = raw.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        for (entity, decoded) in [("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] {
+            value = value.replacingOccurrences(of: entity, with: decoded)
+        }
+        return value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static func hits(_ query: String) async -> [RayTavily.Hit] {
         var components = URLComponents(string: "https://html.duckduckgo.com/html/")!
-        components.queryItems = [URLQueryItem(name: "q", value: String(query.prefix(600))), URLQueryItem(name: "kl", value: "ua-uk")]
-        guard let url = components.url else { return "" }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1", forHTTPHeaderField: "User-Agent")
+        components.queryItems = [.init(name: "q", value: String(query.prefix(400))), .init(name: "kl", value: "ua-uk")]
+        guard let url = components.url else { return [] }
+        var request = URLRequest(url: url); request.timeoutInterval = 12
+        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8),
-              let regex = try? NSRegularExpression(pattern: #"class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>(.*?)</a>"#, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return "" }
-        let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
-        let snippets = matches.prefix(5).compactMap { match -> String? in
-            guard let range = Range(match.range(at: 1), in: html) else { return nil }
-            var value = String(html[range]).replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            for (entity, decoded) in [("&amp;", "&"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">")] {
-                value = value.replacingOccurrences(of: entity, with: decoded)
-            }
-            value = value.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.count > 20 ? String(value.prefix(500)) : nil
+              let regex = try? NSRegularExpression(pattern: #"<a\b(?=[^>]*\bclass=["'][^"']*\bresult__a\b)(?=[^>]*\bhref=["']([^"']+)["'])[^>]*>(.*?)</a>(.*?)(?=<a\b(?=[^>]*\bclass=["'][^"']*\bresult__a\b)|\z)"#, options: [.caseInsensitive,.dotMatchesLineSeparators]),
+              let snippet = try? NSRegularExpression(pattern: #"<(?:a|div)\b[^>]*\bclass=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>(.*?)</(?:a|div)>"#, options: [.caseInsensitive,.dotMatchesLineSeparators]) else { return [] }
+        return regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).prefix(6).compactMap { m in
+            guard let href = Range(m.range(at: 1), in: html), let title = Range(m.range(at: 2), in: html), let body = Range(m.range(at: 3), in: html) else { return nil }
+            let raw = String(html[href]).replacingOccurrences(of: "&amp;", with: "&")
+            let full = raw.hasPrefix("//") ? "https:" + raw : raw
+            let target = URLComponents(string: full)?.queryItems?.first(where: { $0.name == "uddg" })?.value ?? full
+            guard let parsed = URL(string: target), ["https","http"].contains(parsed.scheme ?? ""), parsed.host != nil else { return nil }
+            let section = String(html[body])
+            guard let sm = snippet.firstMatch(in: section, range: NSRange(section.startIndex..., in: section)), let content = Range(sm.range(at: 1), in: section) else { return nil }
+            let value = plain(String(section[content]))
+            guard value.count > 20 else { return nil }
+            return RayTavily.Hit(title: String(plain(String(html[title])).prefix(160)), url: target, content: String(value.prefix(650)))
         }
-        return snippets.joined(separator: "\n")
+    }
+    static func search(_ query: String) async -> String {
+        await hits(query).map { $0.title + ": " + $0.content }.joined(separator: "\n")
     }
 }
 

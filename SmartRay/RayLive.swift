@@ -245,7 +245,11 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     var pcm = [Int16](repeating: 0, count: target)
                     var power: Float = 0
                     for i in 0..<target {
-                        let v = samples[min(count-1, Int(Double(i) * input.sampleRate / 16000))]
+                        let position = Double(i) * input.sampleRate / 16000
+                        let left = min(count - 1, Int(position))
+                        let right = min(count - 1, left + 1)
+                        let fraction = Float(position - Double(left))
+                        let v = samples[left] * (1 - fraction) + samples[right] * fraction
                         power += v*v
                         pcm[i] = Int16(max(-32768, min(32767, v * 32767)))
                     }
@@ -256,7 +260,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     if let copy, let dst = copy.floatChannelData, let src = buffer.floatChannelData {
                         for ch in 0..<Int(input.channelCount) { dst[ch].update(from: src[ch], count: count) }
                     }
-                    let voiced = power / Float(target) > 0.0005
+                    let voiced = power / Float(target) > 0.00015
                     Task { @MainActor in
                         guard let self, self.generation == id else { return }
                         self.accept(data, local: copy, voiced: voiced)
@@ -381,7 +385,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if localPCM.isEmpty {
             if !voiced {
                 localPreRoll.append(pcm)
-                if localPreRoll.count > 9600 { localPreRoll = Data(localPreRoll.suffix(9600)) }
+                if localPreRoll.count > 16000 { localPreRoll = Data(localPreRoll.suffix(16000)) }
                 return
             }
             localPCM = localPreRoll; localPreRoll.removeAll()
@@ -391,7 +395,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if voiced { localSilentBytes = 0; localVoicedBytes += pcm.count }
         else { localSilentBytes += pcm.count }
         let waiting = armed && !active
-        if localSilentBytes >= (waiting ? 16000 : 25600) || localPCM.count >= (waiting ? 128000 : 640000) {
+        if localSilentBytes >= (waiting ? 19200 : 38400) || localPCM.count >= (waiting ? 128000 : 640000) {
             let data = localPCM
             let enoughSpeech = localVoicedBytes >= 6400
             localPCM.removeAll(); localSilentBytes = 0; localVoicedBytes = 0

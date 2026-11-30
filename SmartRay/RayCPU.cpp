@@ -40,7 +40,7 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
         if (!model) return nullptr;
         auto cp = llama_context_default_params();
         cp.n_ctx = 4096;
-        cp.n_batch = 256;
+        cp.n_batch = 128;
         cp.n_ubatch = 128;
         cp.n_threads = std::clamp(threads, 1, 4);
         cp.n_threads_batch = cp.n_threads;
@@ -76,7 +76,8 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
             mtmd_input_text text = {prompt, std::strlen(prompt), true, true};
             if (!chunks || mtmd_tokenize(vision.get(), chunks.get(), &text, images, 1) != 0) { *status = 3; return nullptr; }
             if (mtmd_helper_get_n_tokens(chunks.get()) + output_limit >= llama_n_ctx(ctx.get())) { *status = 4; return nullptr; }
-            if (cancelled(flag) || mtmd_helper_eval_chunks(vision.get(), ctx.get(), chunks.get(), 0, 0, cp.n_batch, true, &past) != 0) { *status = 5; return nullptr; }
+            if (cancelled(flag)) { *status = 6; return nullptr; }
+            if (mtmd_helper_eval_chunks(vision.get(), ctx.get(), chunks.get(), 0, 0, cp.n_batch, true, &past) != 0) { *status = cancelled(flag) ? 6 : 14; return nullptr; }
         } else {
             std::vector<llama_token> tokens(std::strlen(prompt) + 32);
             int n = llama_tokenize(vocab, prompt, (int)std::strlen(prompt), tokens.data(), (int)tokens.size(), true, true);
@@ -86,11 +87,12 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
                 int index = -1;
                 for (int k = 0; k < (int)cp.n_batch && i < n; k++, i++) {
                     index = llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
-                    if (index < 0 || !llama_batch_ext_set_pos(batch.get(), index, &past)) { *status = 5; return nullptr; }
+                    if (index < 0 || !llama_batch_ext_set_pos(batch.get(), index, &past)) { *status = 10; return nullptr; }
                     past++;
                 }
                 if (i == n) llama_batch_ext_set_output_logits(batch.get(), index, true);
-                if (cancelled(flag) || llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { *status = 5; return nullptr; }
+                if (cancelled(flag)) { *status = 6; return nullptr; }
+                if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { *status = cancelled(flag) ? 6 : 11; return nullptr; }
             }
         }
         std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(llama_sampler_init_greedy(), llama_sampler_free);
@@ -105,10 +107,10 @@ char *ray_cpu_generate(const char *model_path, const char *projector, const char
             if (past >= (llama_pos)llama_n_ctx(ctx.get()) - 1) break;
             llama_batch_ext_clear(batch.get());
             int index = llama_batch_ext_add_token(batch.get(), 0, token);
-            if (index < 0 || !llama_batch_ext_set_pos(batch.get(), index, &past)) { *status = 5; return nullptr; }
+            if (index < 0 || !llama_batch_ext_set_pos(batch.get(), index, &past)) { *status = 12; return nullptr; }
             llama_batch_ext_set_output_logits(batch.get(), index, true);
             ++past;
-            if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { *status = 5; return nullptr; }
+            if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { *status = cancelled(flag) ? 6 : 13; return nullptr; }
         }
         if (cancelled(flag)) { *status = 6; return nullptr; }
         *status = 0;

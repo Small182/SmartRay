@@ -799,7 +799,7 @@ struct Dashboard: View {
             Section("Асистент") {
                 LabeledContent("Чат", value: "Qwen3-VL 2B · CPU")
                 LabeledContent("Камера", value: "Qwen3-VL 2B")
-                LabeledContent("Розпізнавання", value: "Whisper Tiny / Base")
+                LabeledContent("Розпізнавання", value: localAI.enhancedSpeech ? "Whisper Tiny / Small" : "Whisper Tiny / Base")
                 LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
                 if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
@@ -807,6 +807,10 @@ struct Dashboard: View {
                     Task { await localAI.prepare() }
                 }.disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 if localAI.ready {
+                    if !localAI.enhancedSpeech {
+                        Button("Покращити розпізнавання · Whisper Small") { Task { await localAI.upgradeSpeech() } }
+                            .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
+                    }
                     Button("Видалити моделі", role: .destructive) { confirmRemoveModels = true }
                         .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 }
