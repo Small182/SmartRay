@@ -293,7 +293,7 @@ final class GlassesModel: ObservableObject {
     }
     private func cameraCapability(_ session: DeviceSession) throws -> MWDATCamera.Camera {
         if let sharedCamera { return sharedCamera }
-        guard let value = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)) else {
+        guard let value = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 15)) else {
             throw RayGemini.failure("Камера недоступна.")
         }
         sharedCamera = value

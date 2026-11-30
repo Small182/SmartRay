@@ -20,6 +20,11 @@ struct RayNetworkSettings: View {
         return connected ? "Підключено" : "Не підключено"
     }
 
+    private var frameResolution: String {
+        guard let image = model.frame, let cg = image.cgImage else { return "—" }
+        return "\(cg.width) × \(cg.height)"
+    }
+
     private var cameraStatus: String {
         if model.streamState == .streaming { return model.frame == nil ? "Очікування кадру" : "Потік активний" }
         if model.streamState == .starting { return "Запуск…" }
@@ -34,6 +39,7 @@ struct RayNetworkSettings: View {
                 LabeledContent("Сесія Meta", value: model.sessionState == .started ? "Активна" : "Не активна")
                 LabeledContent("Wi-Fi окулярів", value: "Не підтверджено SDK")
                 LabeledContent("Камера", value: cameraStatus)
+                LabeledContent("Роздільна здатність кадру", value: frameResolution)
                 LabeledContent("Швидкість передачі", value: model.lastTransferSpeed)
                 LabeledContent("Останнє фото", value: model.lastCaptureTime.isEmpty ? "—" : model.lastCaptureTime)
                 Text("Активний відеопотік підтверджує отримання кадрів, але не визначає транспорт передачі. Окремий стан Wi-Fi окулярів не доступний у поточній інтеграції SDK.").font(.footnote).foregroundStyle(.secondary)

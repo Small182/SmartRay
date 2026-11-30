@@ -336,7 +336,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.socket === ws, !Task.isCancelled else { return }
                 if Date().timeIntervalSince(self.lastActivity) > 30 && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
-                if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 0.45) {
+                if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 0.85) {
                     try? await self.send(["realtimeInput": ["video": ["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]], ws)
                 }
             }
