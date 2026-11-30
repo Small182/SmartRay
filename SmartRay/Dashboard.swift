@@ -40,6 +40,7 @@ struct Dashboard: View {
     @State private var tab: RayTab = .home
     @State private var showPermission = false
     @State private var showPicker = false
+    @State private var fullScreenCamera = false
     @State private var selected: RayEntry?
     @AppStorage("appearance") private var appearance = "system"
     private var screenshotMode: String? {
@@ -97,7 +98,8 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 20) {
                         if let image = item.image {
                             Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 440)
-                                .frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 24))
+                                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                .frame(maxWidth: .infinity)
                         }
                         Text(item.date.formatted(date: .abbreviated, time: .shortened)).font(.subheadline).foregroundStyle(.secondary)
                         if !item.result.isEmpty {
@@ -117,9 +119,51 @@ struct Dashboard: View {
                     }
             }
         }
+        .fullScreenCover(isPresented: $fullScreenCamera) { cameraFullscreen }
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
         } message: { Text(model.message) }
+    }
+
+    private var cameraFullscreen: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let frame = model.frame {
+                Image(uiImage: frame).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Label("Очікування відеопотоку", systemImage: "video.slash")
+                    .foregroundStyle(.white)
+            }
+            VStack {
+                HStack {
+                    if streaming {
+                        Label("LIVE", systemImage: "circle.fill").font(.caption.bold()).foregroundStyle(.red)
+                            .padding(10).background(.black.opacity(0.6), in: Capsule())
+                    }
+                    Spacer()
+                    Button { fullScreenCamera = false } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .frame(width: 48, height: 48)
+                            .background(.black.opacity(0.6), in: Circle())
+                    }.accessibilityLabel("Вийти з повноекранного режиму")
+                }
+                Spacer()
+                Button { model.takePhoto() } label: {
+                    ZStack {
+                        Circle().strokeBorder(.white, lineWidth: 3).frame(width: 70, height: 70)
+                        Circle().fill(.white).frame(width: 56, height: 56)
+                        if model.photoPending { ProgressView().tint(.black) }
+                    }
+                }.disabled(!streaming || model.photoPending).accessibilityLabel("Зробити фото")
+            }.padding(16).foregroundStyle(.white).buttonStyle(.plain)
+        }
+        .persistentSystemOverlays(.hidden)
+        .onChange(of: model.streamState) { _, state in
+            if state == .stopped { fullScreenCamera = false }
+        }
     }
 
     private var connected: Bool { model.sessionState == .started }
@@ -176,6 +220,7 @@ struct Dashboard: View {
                         RoundedRectangle(cornerRadius: 22).fill(Color(red: 0.10, green: 0.13, blue: 0.19))
                         if let frame = model.frame {
                             Image(uiImage: frame).resizable().scaledToFit().frame(maxHeight: 320)
+                                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                         } else {
                             VStack(spacing: 10) {
                                 Image(systemName: "viewfinder").font(.system(size: 42, weight: .ultraLight))
@@ -183,7 +228,18 @@ struct Dashboard: View {
                                 Text("Зображення з камери окулярів").font(.caption).foregroundStyle(.white.opacity(0.7))
                             }.foregroundStyle(.white).padding(24)
                         }
-                    }.frame(minHeight: 186).clipShape(RoundedRectangle(cornerRadius: 22))
+                    }.frame(minHeight: 186).clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(alignment: .topTrailing) {
+                            if streaming {
+                                Button { fullScreenCamera = true } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                                        .background(.black.opacity(0.5), in: Circle())
+                                }.buttonStyle(.plain).padding(10)
+                                    .accessibilityLabel("На весь екран")
+                            }
+                        }
                     if model.streamState == .stopped {
                         primary("Увімкнути камеру", icon: "video") { showPermission = true }
                             .disabled(!connected || model.requestingCamera)
@@ -275,7 +331,7 @@ struct Dashboard: View {
                                     if !item.result.isEmpty {
                                         Image(systemName: "sparkles").font(.caption.bold()).foregroundStyle(.white).padding(7).background(.black.opacity(0.5), in: Circle()).padding(6)
                                     }
-                                }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 12))
+                                }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                             }.buttonStyle(.plain)
                         }
                     }
