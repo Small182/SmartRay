@@ -28,7 +28,7 @@ final class RayOfflineSpeech: @unchecked Sendable {
         if engine == nil {
             let vits = sherpaOnnxOfflineTtsVitsModelConfig(model: model, tokens: tokens, dataDir: espeak)
             let modelConfig = sherpaOnnxOfflineTtsModelConfig(vits: vits, numThreads: 2)
-            var config = sherpaOnnxOfflineTtsConfig(model: modelConfig)
+            var config = sherpaOnnxOfflineTtsConfig(model: modelConfig, maxNumSentences: 1, silenceScale: 0.85)
             let candidate = SherpaOnnxOfflineTtsWrapper(config: &config)
             guard candidate.tts != nil else { throw RayGemini.failure("Не вдалося запустити Piper.") }
             engine = candidate
@@ -36,7 +36,8 @@ final class RayOfflineSpeech: @unchecked Sendable {
         guard let engine else { throw RayGemini.failure("Piper недоступний.") }
         let normalized = normalize(text)
         guard !normalized.isEmpty else { throw RayGemini.failure("Немає тексту для озвучення.") }
-        let audio = engine.generate(text: normalized, sid: max(0, min(speaker, 2)), speed: 1.0)
+        let config = SherpaOnnxGenerationConfigSwift(silenceScale: 0.85, speed: 0.88, sid: max(0, min(speaker, 2)))
+        let audio = engine.generateWithConfig(text: normalized, config: config, callback: nil, arg: nil)
         guard audio.audio != nil, audio.n > 0 else { throw RayGemini.failure("Piper не повернув аудіо.") }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -45,7 +46,16 @@ final class RayOfflineSpeech: @unchecked Sendable {
     }
 
     private func normalize(_ input: String) -> String {
-        var text = input.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'")
+        var text = input.precomposedStringWithCanonicalMapping
+            .replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^\s*(?:[-*•]+|\d+[.)])\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[*_#`~]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'")
+            .replacingOccurrences(of: "—", with: ", ").replacingOccurrences(of: "–", with: ", ")
+            .replacingOccurrences(of: "%", with: " відсотків")
+            .replacingOccurrences(of: #"\n+"#, with: ". ", options: .regularExpression)
+            .lowercased()
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "uk_UA")
         formatter.numberStyle = .spellOut
@@ -57,6 +67,8 @@ final class RayOfflineSpeech: @unchecked Sendable {
                 text.replaceSubrange(range, with: words)
             }
         }
+        text = text.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[.!?]\s*\."#, with: ".", options: .regularExpression)
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

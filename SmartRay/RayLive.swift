@@ -109,7 +109,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var allowGroqFallback = false
     private var groqTask: Task<Void, Never>?
     private let groqSpeaker = AVSpeechSynthesizer()
-    private var groqAudioPlayer: AVAudioPlayer?
+    private var groqPlaybackID: UUID?
     private var groqPCM = Data()
     private var groqPreRoll = Data()
     private var groqSilentBytes = 0
@@ -467,11 +467,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     if let data = try await RaySpeech.audio(text: answer, geminiVoice: self.voice) {
                         try Task.checkCancellation()
                         guard self.generation == id else { return }
-                        let output = try AVAudioPlayer(data: data)
-                        self.groqAudioPlayer = output
-                        played = output.play()
-                        while output.isPlaying { try await Task.sleep(for: .milliseconds(100)) }
-                        self.groqAudioPlayer = nil
+                        try await self.playGroqAudio(data)
+                        played = true
                     }
                 } catch is CancellationError { throw CancellationError() }
                 catch { self.status = "Резервний голос iOS" }
@@ -493,6 +490,52 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             }
         }
     }
+    private func playGroqAudio(_ data: Data) async throws {
+        guard let player, let engine, engine.isRunning else { throw RayGemini.failure("Аудіодвигун недоступний.") }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try data.write(to: url)
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        guard file.length > 0, file.length < Int64(UInt32.max),
+              let source = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+            throw RayGemini.failure("Невірний аудіофайл.")
+        }
+        try file.read(into: source)
+        let format = player.outputFormat(forBus: 0)
+        let ratio = format.sampleRate / source.format.sampleRate
+        let count = Int(Double(source.frameLength) * ratio)
+        guard count > 0, count < Int(UInt32.max), let input = source.floatChannelData?[0],
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+              let channels = output.floatChannelData else { throw RayGemini.failure("Не вдалося підготувати звук.") }
+        output.frameLength = AVAudioFrameCount(count)
+        let last = Int(source.frameLength) - 1
+        for i in 0..<count {
+            let position = Double(i) / ratio
+            let a = min(last, Int(position))
+            let b = min(last, a + 1)
+            let fraction = Float(position - Double(a))
+            let value = input[a] * (1 - fraction) + input[b] * fraction
+            for channel in 0..<Int(format.channelCount) { channels[channel][i] = value }
+        }
+        let id = UUID()
+        groqPlaybackID = id
+        player.scheduleBuffer(output, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                if self?.groqPlaybackID == id { self?.groqPlaybackID = nil }
+            }
+        }
+        if !player.isPlaying { player.play() }
+        let deadline = Date().addingTimeInterval(Double(count) / format.sampleRate + 5)
+        while groqPlaybackID == id {
+            try Task.checkCancellation()
+            guard engine.isRunning, Date() < deadline else {
+                groqPlaybackID = nil
+                player.stop(); player.play()
+                throw RayGemini.failure("Відтворення перервано.")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
     private func send(_ object: [String: Any], _ socket: URLSessionWebSocketTask) async throws {
         let data = try JSONSerialization.data(withJSONObject: object)
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
@@ -510,7 +553,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private func endSession() {
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
-        groqAudioPlayer?.stop(); groqAudioPlayer = nil
+        groqPlaybackID = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         ready = false; active = false
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
@@ -523,7 +566,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         persistChat()
         groqTask?.cancel(); groqTask = nil; groqBusy = false
         groqSpeaker.stopSpeaking(at: .immediate)
-        groqAudioPlayer?.stop(); groqAudioPlayer = nil
+        groqPlaybackID = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
         serviceName = ""
         generation = UUID()
