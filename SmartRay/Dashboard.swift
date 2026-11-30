@@ -23,6 +23,13 @@ enum RayLibrary {
         try data.write(to: folder.appendingPathComponent(item.id.uuidString + ".jpg"), options: .atomic)
         return item
     }
+    static func saveOriginal(_ data: Data) throws -> RayEntry {
+        guard UIImage(data: data) != nil else { throw CocoaError(.fileReadCorruptFile) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let item = RayEntry(id: UUID(), date: Date(), result: "")
+        try data.write(to: folder.appendingPathComponent(item.id.uuidString + ".jpg"), options: .atomic)
+        return item
+    }
     static func persist(_ entries: [RayEntry]) {
         do { try JSONEncoder().encode(entries).write(to: index, options: .atomic) }
         catch { NSLog("SmartRay gallery index: %@", error.localizedDescription) }
@@ -45,7 +52,8 @@ struct Dashboard: View {
     @State private var confirmLive = false
     @State private var autoLiveCamera = false
     @State private var tab: RayTab = .home
-    @State private var showPermission = false
+    @FocusState private var keyboardFocused: Bool
+    @State private var availableModels: [String] = RayGemini.defaultModels
     @State private var showPicker = false
     @State private var apiKey = ""
     @State private var apiStatus = ""
@@ -72,6 +80,7 @@ struct Dashboard: View {
             NavigationStack { settings.navigationTitle("Налаштування") }
                 .tabItem { Label("Параметри", systemImage: "gearshape") }.tag(RayTab.settings)
         }
+        .onChange(of: tab) { _, _ in keyboardFocused = false }
         .tint(rayBlue)
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorRegistration() } }
@@ -81,7 +90,7 @@ struct Dashboard: View {
             apiKey = RayGemini.key() ?? ""
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
-            live.onVideoCommand = { model.startVideo() }
+            live.onVideoCommand = { model.toggleVideo() }
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
@@ -92,7 +101,6 @@ struct Dashboard: View {
                 default: tab = .home
                 }
                 if state == "detail" { selected = model.history.first }
-                if state == "permission" { showPermission = true }
                 if state == "picker" { showPicker = true }
             }
             #endif
@@ -103,10 +111,6 @@ struct Dashboard: View {
             } }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Після активації голос передаватиметься Gemini. Кадри з увімкненої камери також можуть передаватися, якщо дозволено в параметрах. До активації розпізнавання ключової фрази відбувається локально.") }
-        .confirmationDialog("Доступ до камери може відкрити Meta AI", isPresented: $showPermission, titleVisibility: .visible) {
-            Button("Продовжити") { Task { await model.startCamera() } }
-            Button("Скасувати", role: .cancel) {}
-        }
         .sheet(isPresented: $showPicker) {
             PhotoTestPicker { image in
                 showPicker = false
@@ -148,7 +152,7 @@ struct Dashboard: View {
                     if !live.active && autoLiveCamera { model.stopCamera(); autoLiveCamera = false }
                 }
             } else if !active && autoLiveCamera {
-                if model.recordingSince == nil { model.stopCamera() }
+                if model.recordingSince == nil && !model.previewEnabled { model.stopCamera() }
                 autoLiveCamera = false
             }
         }
@@ -194,7 +198,7 @@ struct Dashboard: View {
                         if model.photoPending { ProgressView().tint(.black) }
                     }
                 }.disabled(!streaming || model.photoPending || model.recordingSince != nil).accessibilityLabel("Зробити фото")
-                Button { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } } label: {
+                Button { model.toggleVideo() } label: {
                     Image(systemName: model.recordingSince == nil ? "record.circle" : "stop.circle.fill").font(.system(size: 60)).foregroundStyle(.red)
                 }.disabled(!streaming || model.finishingVideo).accessibilityLabel("Запис відео")
                 }
@@ -280,18 +284,22 @@ struct Dashboard: View {
                                     .accessibilityLabel("На весь екран")
                             }
                         }
-                    if model.streamState == .stopped {
-                        primary("Увімкнути камеру", icon: "video") { showPermission = true }
-                            .disabled(!connected || model.requestingCamera)
+                    if !model.cameraAuthorized {
+                        primary("Надати доступ до камери", icon: "camera.badge.ellipsis") {
+                            Task { await model.authorizeCamera() }
+                        }.disabled(!connected || model.requestingCamera)
                     } else {
-                        primary("Вимкнути камеру", icon: "stop.fill") { model.stopCamera() }
-                            .disabled(model.streamState == .stopping)
+                        Label("Доступ до камери надано", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
                     }
+                    Toggle("Постійна трансляція", isOn: Binding(get: { model.previewEnabled }, set: { model.setPreview($0) }))
+                        .disabled(!connected || model.requestingCamera || model.photoPending || model.recordingSince != nil)
+                    if model.photoPending { ProgressView("Отримання фото…").font(.caption) }
+                    if !model.lastPhotoSize.isEmpty { Text("Останнє фото: " + model.lastPhotoSize).font(.caption).foregroundStyle(.secondary) }
                     if let start = model.recordingSince { HStack { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red); Text(model.audioStatus).font(.caption).foregroundStyle(.secondary) } }
                     HStack(spacing: 8) {
-                        quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!streaming || model.photoPending)
-                        quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!streaming || model.frame == nil || model.analyzing)
-                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
+                        quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!connected || model.photoPending || model.requestingCamera || model.recordingSince != nil || model.analyzing)
+                        quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!connected || model.photoPending || model.requestingCamera || model.analyzing || model.recordingSince != nil)
+                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { model.toggleVideo() }.disabled(!connected || model.finishingVideo || model.photoPending || model.requestingCamera || model.analyzing)
                     }
                 }.rayCard()
             }.padding(20)
@@ -302,7 +310,7 @@ struct Dashboard: View {
         ScrollView {
             VStack(spacing: 22) {
                 VStack(spacing: 15) {
-                    Button { if streaming && model.frame != nil { analyzeFrame() } else { showPicker = true } } label: {
+                    Button { if connected { analyzeFrame() } else { showPicker = true } } label: {
                         ZStack {
                             Circle().fill(rayBlue.opacity(0.10)).frame(width: 150, height: 150)
                             Circle().fill(rayBlue.opacity(0.15)).frame(width: 128, height: 128)
@@ -313,12 +321,12 @@ struct Dashboard: View {
                         }
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
-                    Text(streaming ? "Торкнись, щоб проаналізувати поточний кадр." : "Підключи камеру або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     Label(model.aiProvider == "gemini" ? "Google Gemini" : "Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     if model.aiProvider == "gemini" {
-                        TextField("Запитай Рей", text: $question).textFieldStyle(.roundedBorder)
+                        TextField("Запитай Рей", text: $question).textFieldStyle(.roundedBorder).focused($keyboardFocused).submitLabel(.done).onSubmit { keyboardFocused = false }
                         Button("Запитати", systemImage: "paperplane") {
-                            let prompt = question; question = ""
+                            let prompt = question; question = ""; keyboardFocused = false
                             Task {
                                 model.analyzing = true
                                 defer { model.analyzing = false }
@@ -348,7 +356,7 @@ struct Dashboard: View {
                             .disabled(model.recordingSince != nil || model.finishingVideo)
                     }
                     if !live.transcript.isEmpty { Text(live.transcript).textSelection(.enabled) }
-                    Text("Для візуального діалогу спочатку надайте дозвіл на камеру на головній. Після цього Рей може вмикати її при активації.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Для візуального діалогу надайте доступ до камери. Відеопотік у діалозі — окремий параметр.").font(.footnote).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
                 if model.history.contains(where: { !$0.result.isEmpty }) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -422,11 +430,27 @@ struct Dashboard: View {
                     Text("Apple Vision").tag("vision")
                 }
                 if model.aiProvider == "gemini" {
-                    SecureField("API-ключ", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("API-ключ", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled().focused($keyboardFocused).submitLabel(.done).onSubmit { keyboardFocused = false }
                     Button("Зберегти ключ") {
+                        keyboardFocused = false
                         apiStatus = RayGemini.store(apiKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
                     }
-                    TextField("Модель Gemini", text: $model.geminiModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Picker("Модель Gemini", selection: $model.geminiModel) {
+                        ForEach(Array(Set(availableModels + [model.geminiModel])).sorted(), id: \.self) { Text(RayGemini.modelTitle($0)).tag($0) }
+                    }
+                    Button("Оновити список моделей", systemImage: "arrow.clockwise") {
+                        keyboardFocused = false
+                        Task {
+                            apiTesting = true
+                            defer { apiTesting = false }
+                            do {
+                                let models = try await RayGemini.models()
+                                availableModels = models
+                                if !models.contains(model.geminiModel), let first = models.first { model.geminiModel = first }
+                                apiStatus = "Доступні моделі: \(models.count)"
+                            } catch { apiStatus = error.localizedDescription }
+                        }
+                    }.disabled(apiTesting)
                     Button("Перевірити підключення") {
                         Task {
                             apiTesting = true
@@ -443,10 +467,13 @@ struct Dashboard: View {
                     Text("Українська").tag("uk-UA")
                     Text("English").tag("en-US")
                 }
-                Text("Apple Vision працює локально.").font(.footnote).foregroundStyle(.secondary)
+                Text("Gemini озвучує результати вибраним голосом. Apple Vision — локальна альтернатива.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Рей · Gemini Live") {
-                TextField("Модель Live", text: $liveModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Picker("Модель Live", selection: $liveModel) {
+                    Text("Gemini 3.8 Live").tag("gemini-3.8-live")
+                    Text("Gemini 3.8 Live · Extended Thinking").tag("gemini-3.8-live-extended-thinking")
+                }
                 Picker("Голос", selection: $liveVoice) {
                     ForEach(RayLive.voices, id: \.self) { Text($0).tag($0) }
                 }
@@ -455,7 +482,7 @@ struct Dashboard: View {
                 }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
                 if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
-                Toggle("Дозволити аналіз камери у діалозі", isOn: $liveVision)
+                Toggle("Відеопотік під час голосового діалогу", isOn: $liveVision)
                 Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Камера") {
@@ -479,11 +506,19 @@ struct Dashboard: View {
                 Button("Тест локального AI") { showPicker = true }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Готово") { keyboardFocused = false }
+            }
+        }
     }
     private func analyzeFrame() {
-        guard let frame = model.frame, streaming else { return }
+        guard connected, !model.photoPending, !model.analyzing, model.recordingSince == nil else { return }
+        keyboardFocused = false
         tab = .assistant
-        Task { await model.recognize(frame) }
+        Task { await model.analyzeCamera() }
     }
     private func primary(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

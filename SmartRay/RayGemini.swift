@@ -50,5 +50,64 @@ enum RayGemini {
         guard !result.isEmpty else { throw failure("Gemini не повернув відповіді.") }
         return result
     }
+    static let defaultModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-neon", "gemini-4-carbon"]
+    static func modelTitle(_ id: String) -> String {
+        switch id {
+        case "gemini-3.5-flash-lite": return "Gemini 3.5 Flash-Lite"
+        case "gemini-3.8-flash": return "Gemini 3.8 Flash"
+        default: return id.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        }
+    }
+    static func models() async throws -> [String] {
+        guard let key = key(), !key.isEmpty else { throw failure("Збережіть Gemini API-ключ.") }
+        var names: [String] = []
+        var token: String?
+        repeat {
+            var components = URLComponents(string: "https://generativelanguage.googleapis.com/v1beta/models")!
+            components.queryItems = [URLQueryItem(name: "pageSize", value: "100")]
+            if let token { components.queryItems?.append(URLQueryItem(name: "pageToken", value: token)) }
+            var request = URLRequest(url: components.url!)
+            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw failure("Не вдалося отримати список моделей Gemini.") }
+            let list = object["models"] as? [[String: Any]] ?? []
+            for item in list {
+                guard let name = item["name"] as? String, let methods = item["supportedGenerationMethods"] as? [String], methods.contains("generateContent") else { continue }
+                let id = name.replacingOccurrences(of: "models/", with: "")
+                if defaultModels.contains(id) { names.append(id) }
+            }
+            token = object["nextPageToken"] as? String
+        } while token != nil && !token!.isEmpty
+        guard !names.isEmpty else { throw failure("API не повернув підтримуваних мультимодальних моделей.") }
+        return defaultModels.filter { names.contains($0) }
+    }
+    static func speech(text: String, voice: String) async throws -> Data {
+        guard let key = key(), !key.isEmpty else { throw failure("Збережіть Gemini API-ключ.") }
+        var request = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 90
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": "gemini-3.8-flash-lite-tts",
+            "input": [["type":"user_input","content":[["type":"text","text":text,"annotations":[["type":"speech_metadata","style":"Natural, friendly, clear Ukrainian pronunciation"]]]]]],
+            "response_format": ["type":"audio"],
+            "generation_config": ["speech_config": [["voice":voice]]]
+        ])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw failure((object?["error"] as? [String:Any])?["message"] as? String ?? "Помилка Gemini TTS.")
+        }
+        let steps = object?["steps"] as? [[String:Any]] ?? []
+        let audio = steps.filter { ($0["type"] as? String) == "model_output" }
+            .flatMap { $0["content"] as? [[String:Any]] ?? [] }
+            .last { ($0["type"] as? String) == "audio" }
+        guard let raw = audio?["data"] as? String, let wav = Data(base64Encoded: raw), !wav.isEmpty else {
+            throw failure("Gemini не повернув аудіо.")
+        }
+        return wav
+    }
     static func failure(_ text: String) -> NSError { NSError(domain: "SmartRay", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
 }
