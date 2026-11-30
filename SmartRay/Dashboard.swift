@@ -78,6 +78,7 @@ struct Dashboard: View {
         .onOpenURL { url in Task { await model.handle(url) } }
         .onAppear {
             apiKey = RayGemini.key() ?? ""
+            model.onBeforeRecording = { if live.active || live.armed { live.shutdown() } }
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
@@ -136,7 +137,7 @@ struct Dashboard: View {
                     }
             }
         }
-        .onChange(of: model.recordingSince) { _, start in if start != nil && (live.active || live.armed) { live.shutdown() } }
+        .onChange(of: model.captureButtons) { _, _ in model.updateCaptureButtons() }
         .fullScreenCover(isPresented: $fullScreenCamera) { cameraFullscreen }
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
@@ -169,13 +170,19 @@ struct Dashboard: View {
                     }.accessibilityLabel("Вийти з повноекранного режиму")
                 }
                 Spacer()
+                if let start = model.recordingSince { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red) }
+                HStack(spacing: 30) {
                 Button { model.takePhoto() } label: {
                     ZStack {
                         Circle().strokeBorder(.white, lineWidth: 3).frame(width: 70, height: 70)
                         Circle().fill(.white).frame(width: 56, height: 56)
                         if model.photoPending { ProgressView().tint(.black) }
                     }
-                }.disabled(!streaming || model.photoPending).accessibilityLabel("Зробити фото")
+                }.disabled(!streaming || model.photoPending || model.recordingSince != nil).accessibilityLabel("Зробити фото")
+                Button { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } } label: {
+                    Image(systemName: model.recordingSince == nil ? "record.circle" : "stop.circle.fill").font(.system(size: 60)).foregroundStyle(.red)
+                }.disabled(!streaming || model.finishingVideo).accessibilityLabel("Запис відео")
+                }
             }.padding(16).foregroundStyle(.white).buttonStyle(.plain)
         }
         .persistentSystemOverlays(.hidden)
@@ -265,11 +272,11 @@ struct Dashboard: View {
                         primary("Вимкнути камеру", icon: "stop.fill") { model.stopCamera() }
                             .disabled(model.streamState == .stopping)
                     }
-                    if let start = model.recordingSince { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red) }
+                    if let start = model.recordingSince { HStack { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red); Text(model.audioStatus).font(.caption).foregroundStyle(.secondary) } }
                     HStack(spacing: 8) {
                         quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!streaming || model.photoPending)
                         quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!streaming || model.frame == nil || model.analyzing)
-                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { live.shutdown(); model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
+                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
                     }
                 }.rayCard()
             }.padding(20)
@@ -439,7 +446,8 @@ struct Dashboard: View {
                 Toggle("Кнопка окулярів", isOn: $model.captureButtons)
                 Toggle("Звуки зйомки", isOn: $model.captureSounds)
                 LabeledContent("Події кнопки", value: model.inputStatus)
-                Text("Експериментальна функція Meta Inputs. Відеозапис поки без аудіо.").font(.footnote).foregroundStyle(.secondary)
+                Toggle("Запис звуку з окулярів", isOn: $model.recordAudio)
+                Text("Керування кнопкою та мікрофон Bluetooth потребують перевірки на окулярах.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Зовнішній вигляд") {
                 Picker("Тема", selection: $appearance) {

@@ -27,6 +27,12 @@ final class GlassesModel: ObservableObject {
     private var inputs: Inputs?
     private var inputTask: Task<Void, Never>?
     private let recorder = RayVideoRecorder()
+    var onBeforeRecording: (() -> Void)?
+    @AppStorage("recordAudio") var recordAudio = true
+    @Published var recordingAudio = false
+    @Published var audioStatus = ""
+    private var recordingID = UUID()
+    private var pendingButtonCapture = false
     @Published var registered = false
     @Published var available = false
     @Published var sessionState: DeviceSessionState = .idle
@@ -208,7 +214,13 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.cameraID == token else { return }
                     self.frame = image
-                    if self.recordingSince != nil { self.recorder.append(image) }
+                    if self.recordingSince != nil {
+                        self.recorder.append(image)
+                        if self.recordingAudio && !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) {
+                            self.recorder.stopAudio(); self.recordingAudio = false
+                            self.audioStatus = "Bluetooth-мікрофон відключено"
+                        }
+                    }
                 }
             }.store(in: cameraTokens)
             stream.statePublisher.listen { [weak self] state in
@@ -238,7 +250,7 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     private func attachInputs(_ session: DeviceSession) {
-        guard inputs == nil else { return }
+        guard inputs == nil, captureButtons else { return }
         do {
             guard let attached = try session.addInputs(configuration: InputsConfiguration(sources: [.captureButton], consumeBack: false)) else {
                 inputStatus = "Недоступно"; return
@@ -252,23 +264,59 @@ final class GlassesModel: ObservableObject {
                         self.inputStatus = String(describing: press)
                         guard self.captureButtons else { continue }
                         if press == .shortPress {
-                            if self.recordingSince != nil { self.stopVideo() } else { self.takePhoto() }
-                        } else if String(describing: press).lowercased().contains("long"), self.recordingSince == nil { self.startVideo() }
+                            if self.recordingSince != nil { self.stopVideo() } else { await self.captureFromButton(video: false) }
+                        } else if String(describing: press).lowercased().contains("long"), self.recordingSince == nil { await self.captureFromButton(video: true) }
                     }
                 }
                 if !Task.isCancelled { self?.inputStatus = "Потік подій завершено" }
             }
         } catch { inputStatus = error.localizedDescription }
     }
+    func updateCaptureButtons() {
+        if !captureButtons {
+            inputTask?.cancel(); inputTask = nil
+            if inputs != nil { session?.removeInputs() }
+            inputs = nil; inputStatus = "Вимкнено"
+        } else if let session, sessionState == .started { attachInputs(session) }
+    }
+    private func captureFromButton(video: Bool) async {
+        guard !pendingButtonCapture, !finishingVideo, sessionState == .started else { return }
+        pendingButtonCapture = true
+        defer { pendingButtonCapture = false }
+        let id = sessionID
+        if streamState == .stopped { await startCamera() }
+        for _ in 0..<60 {
+            guard !Task.isCancelled, sessionID == id, sessionState == .started else { return }
+            if streamState == .streaming, frame != nil { break }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        guard streamState == .streaming, frame != nil else { inputStatus = "Камера не готова"; return }
+        if video { startVideo() } else { takePhoto() }
+    }
     func startVideo() {
         guard streamState == .streaming, recordingSince == nil, !finishingVideo, frame != nil else { return }
+        onBeforeRecording?()
         recorder.begin()
         recordingSince = Date()
+        recordingAudio = false; audioStatus = recordAudio ? "Підключення мікрофона…" : "Без звуку"
+        let id = UUID(); recordingID = id
         if captureSounds { AudioServicesPlaySystemSound(1117) }
+        if recordAudio {
+            Task {
+                let allowed = await AVAudioApplication.requestRecordPermission()
+                guard recordingID == id, recordingSince != nil else { return }
+                if allowed {
+                    do { try recorder.startAudio(); recordingAudio = true; audioStatus = "Мікрофон Bluetooth" }
+                    catch { audioStatus = "Без звуку: " + error.localizedDescription }
+                } else { audioStatus = "Без звуку: немає дозволу" }
+            }
+        }
     }
     func stopVideo() {
         guard recordingSince != nil else { return }
-        recordingSince = nil; finishingVideo = true
+        recordingID = UUID(); recordingSince = nil; finishingVideo = true
+        let hadAudio = recordingAudio
+        recorder.stopAudio(); recordingAudio = false
         if captureSounds { AudioServicesPlaySystemSound(1118) }
         Task {
             defer { finishingVideo = false }
@@ -282,7 +330,7 @@ final class GlassesModel: ObservableObject {
                     PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
                 }
                 try? FileManager.default.removeItem(at: url)
-                message = "Відео збережено у Фото."
+                message = "Відео збережено у Фото." + (hadAudio && !recorder.audioMerged ? " Аудіодоріжку не вдалося додати." : "")
             } catch { message = error.localizedDescription }
         }
     }
