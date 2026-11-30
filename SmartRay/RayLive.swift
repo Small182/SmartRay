@@ -225,12 +225,18 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         } catch { shutdown(); status = error.localizedDescription }
     }
 
+    private var recognitionGeneration = 0
+
     private func startRecognition() {
         guard armed, !active, let recognizer else { return }
+        recognitionGeneration += 1
+        let generation = recognitionGeneration
+        speechRequest = nil
         recognition?.cancel()
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
+        req.taskHint = .search
         req.contextualStrings = ["Рей", "Привіт Рей", "Ray", "Hey Ray"]
         speechRequest = req
         status = "Очікую «Привіт, Рей»"
@@ -248,7 +254,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 } else if error != nil || result?.isFinal == true {
                     self.speechRequest = nil
                     try? await Task.sleep(for: .seconds(1))
-                    if self.armed && !self.active { self.startRecognition() }
+                    if self.armed && !self.active && self.recognitionGeneration == generation && self.speechRequest == nil { self.startRecognition() }
                 }
             }
         }
