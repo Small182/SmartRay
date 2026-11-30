@@ -108,6 +108,10 @@ struct Dashboard: View {
         return nil
     }
     var body: some View {
+        dashboardDialogs
+            .onChange(of: live.active) { _, active in updateLiveCamera(active) }
+    }
+    private var dashboardTabs: some View {
         TabView(selection: $tab) {
             NavigationStack { home.navigationTitle("SmartRay") }
                 .tabItem { Label("Головна", systemImage: "house") }.tag(RayTab.home)
@@ -167,6 +171,9 @@ struct Dashboard: View {
             }
             #endif
         }
+    }
+    private var dashboardDialogs: some View {
+        dashboardTabs
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
             Button("Увімкнути") { liveConsent = true; startChat() }
             Button("Скасувати", role: .cancel) {}
@@ -219,18 +226,6 @@ struct Dashboard: View {
                     }
             }
         }
-        .onChange(of: live.active) { _, active in
-            if active && live.isConversation && liveVision && connected && model.streamState == .stopped {
-                autoLiveCamera = true
-                Task {
-                    await model.startCamera(askPermission: false)
-                    if !live.active && autoLiveCamera { model.stopCamera(); autoLiveCamera = false }
-                }
-            } else if !active && autoLiveCamera {
-                if model.recordingSince == nil && !model.previewEnabled { model.stopCamera() }
-                autoLiveCamera = false
-            }
-        }
         .onChange(of: liveVision) { _, enabled in
             guard live.isConversation, connected else { return }
             if enabled && model.streamState == .stopped {
@@ -251,6 +246,19 @@ struct Dashboard: View {
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
         } message: { Text(model.message) }
+    }
+
+    private func updateLiveCamera(_ active: Bool) {
+            if active && live.isConversation && liveVision && connected && model.streamState == .stopped {
+                autoLiveCamera = true
+                Task {
+                    await model.startCamera(askPermission: false)
+                    if !live.active && autoLiveCamera { model.stopCamera(); autoLiveCamera = false }
+                }
+            } else if !active && autoLiveCamera {
+                if model.recordingSince == nil && !model.previewEnabled { model.stopCamera() }
+                autoLiveCamera = false
+            }
     }
 
     private var cameraFullscreen: some View {
@@ -634,6 +642,14 @@ struct Dashboard: View {
 
     private var settings: some View {
         Form {
+            NavigationLink { generalSettings.navigationTitle("Загальні") } label: { Label("Загальні", systemImage: "gearshape") }
+            NavigationLink { assistantSettings.navigationTitle("Асистент") } label: { Label("Асистент", systemImage: "waveform") }
+            NavigationLink { mediaSettings.navigationTitle("Медіа") } label: { Label("Медіа", systemImage: "camera") }
+            NavigationLink { searchSettings.navigationTitle("Пошук") } label: { Label("Пошук", systemImage: "magnifyingglass") }
+        }
+    }
+    private var generalSettings: some View {
+        Form {
             Section("Окуляри") {
                 LabeledContent("Модель", value: "Wayfarer Gen 2")
                 LabeledContent("Стан", value: status)
@@ -645,6 +661,32 @@ struct Dashboard: View {
                 }
                 if !model.registered { Button("Зареєструвати в Meta AI") { Task { await model.register() } } }
             }
+            Section("Запуск застосунку") {
+                Picker("Стартова вкладка", selection: $startupTab) {
+                    ForEach(RayTab.allCases, id: \.self) { item in
+                        Text(item.label).tag(item)
+                    }
+                }
+                Text("Якщо вибрати Чат, голосовий асистент запускається одразу після відкриття SmartRay (після першого підтвердження доступу).").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Зовнішній вигляд") {
+                Picker("Тема", selection: $appearance) {
+                    Text("Системна").tag("system")
+                    Text("Світла").tag("light")
+                    Text("Темна").tag("dark")
+                }
+            }
+            Section("Про SmartRay") {
+                LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
+                LabeledContent("Meta DAT SDK", value: "1.1.0")
+                Link("Репозиторій", destination: URL(string: "https://github.com/Small182/SmartRay")!)
+                Button("Тест локального AI") { showPicker = true }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+    private var assistantSettings: some View {
+        Form {
             Section("Асистент") {
                 Picker("Режим AI", selection: $model.aiProvider) {
                     Text("Google Gemini").tag("gemini")
@@ -690,15 +732,6 @@ struct Dashboard: View {
                 }
                 Text("Gemini озвучує результати вибраним голосом. Apple Vision — локальна альтернатива.").font(.footnote).foregroundStyle(.secondary)
             }
-            Section("Інтернет та місцезнаходження") {
-                Toggle("Пошук в інтернеті", isOn: $webSearch)
-                Toggle("Дозволити визначення міста", isOn: $shareCity)
-                if shareCity {
-                    LabeledContent("Місто", value: location.status)
-                    Button("Оновити місто", systemImage: "location") { location.refresh() }
-                }
-                Text("Google Search використовується для актуальних запитів. До Gemini передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
-            }
             Section("Рей · Gemini Live") {
                 Picker("Модель Live", selection: $liveModel) {
                     Text("Gemini 3.8 Live").tag("gemini-3.8-live")
@@ -719,6 +752,11 @@ struct Dashboard: View {
                 Toggle("Відеопотік під час голосового діалогу", isOn: $liveVision)
                 Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
             }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+    private var mediaSettings: some View {
+        Form {
             Section("Камера") {
                 Picker("Якість фото", selection: $model.photoPreset) {
                     Text("Швидка · 720p").tag("fast")
@@ -734,35 +772,22 @@ struct Dashboard: View {
                 Toggle("Запис звуку з окулярів", isOn: $model.recordAudio)
                 Text("Керування кнопкою та мікрофон Bluetooth потребують перевірки на окулярах.").font(.footnote).foregroundStyle(.secondary)
             }
-            Section("Запуск застосунку") {
-                Picker("Стартова вкладка", selection: $startupTab) {
-                    ForEach(RayTab.allCases, id: \.self) { item in
-                        Text(item.label).tag(item)
-                    }
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+    private var searchSettings: some View {
+        Form {
+            Section("Інтернет та місцезнаходження") {
+                Toggle("Пошук в інтернеті", isOn: $webSearch)
+                Toggle("Дозволити визначення міста", isOn: $shareCity)
+                if shareCity {
+                    LabeledContent("Місто", value: location.status)
+                    Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Якщо вибрати Чат, голосовий асистент запускається одразу після відкриття SmartRay (після першого підтвердження доступу).").font(.footnote).foregroundStyle(.secondary)
-            }
-            Section("Зовнішній вигляд") {
-                Picker("Тема", selection: $appearance) {
-                    Text("Системна").tag("system")
-                    Text("Світла").tag("light")
-                    Text("Темна").tag("dark")
-                }
-            }
-            Section("Про SmartRay") {
-                LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
-                LabeledContent("Meta DAT SDK", value: "1.1.0")
-                Link("Репозиторій", destination: URL(string: "https://github.com/Small182/SmartRay")!)
-                Button("Тест локального AI") { showPicker = true }
+                Text("Google Search використовується для актуальних запитів. До Gemini передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Готово") { keyboardFocused = false }
-            }
-        }
     }
     private func analyzeFrame() {
         guard connected, !model.photoPending, !model.analyzing, model.recordingSince == nil else { return }
