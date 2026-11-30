@@ -17,8 +17,6 @@ struct SmartRayApp: App {
 
 @MainActor
 final class GlassesModel: ObservableObject {
-    @AppStorage("aiProvider") var aiProvider = "gemini"
-    @AppStorage("geminiModel") var geminiModel = "gemini-3.5-flash-lite"
     @AppStorage("captureButtons") var captureButtons = true
     @AppStorage("captureSounds") var captureSounds = true
     @Published var inputStatus = "Не підключено"
@@ -48,10 +46,9 @@ final class GlassesModel: ObservableObject {
     private var stillID = UUID()
     private var stillResult: Result<Data, Error>?
     private let stillTokens = ListenerTokenBag()
-    private var geminiPlayer: AVAudioPlayer?
+    private var speechPlayer: AVAudioPlayer?
     private let captureCue = RayCaptureCue()
     private var voiceTask: Task<Void, Never>?
-    @AppStorage("liveVoice") var resultVoice = "Kore"
     @Published var registered = false
     @Published var available = false
     @Published private(set) var deviceLinkConnected: Bool?
@@ -66,7 +63,7 @@ final class GlassesModel: ObservableObject {
     @Published var requestingCamera = false
     @Published var history: [RayEntry] = RayLibrary.load()
     @AppStorage("speakResults") var speakResults = true
-    @AppStorage("ttsProvider") var ttsProvider = "azure"
+    @AppStorage("ttsProvider") var ttsProvider = "supertonic"
     @AppStorage("piperSpeaker") var piperSpeaker = 0
     @AppStorage("voiceLanguage") var voiceLanguage = "uk-UA"
     func remember(_ image: UIImage, result: String = "") {
@@ -96,12 +93,12 @@ final class GlassesModel: ObservableObject {
         let text = RaySpokenNumbers.normalize(RayReply.spoken(original), language: RaySpeech.language)
         guard !text.isEmpty else { return }
         voiceTask?.cancel()
-        geminiPlayer?.stop()
+        speechPlayer?.stop()
         speaker.stopSpeaking(at: .immediate)
         if ttsProvider != "system" {
             voiceTask = Task {
                 do {
-                    guard let audio = try await RaySpeech.audio(text: text, geminiVoice: resultVoice) else { speakLocally(text); return }
+                    guard let audio = try await RaySpeech.audio(text: text) else { speakLocally(text); return }
                     try Task.checkCancellation()
                     let player = try AVAudioPlayer(data: audio)
                     // Keep an already active Bluetooth recording/voice session intact.
@@ -112,8 +109,8 @@ final class GlassesModel: ObservableObject {
                             try session.setActive(true)
                         }
                     }
-                    geminiPlayer = player
-                    guard player.play() else { throw RayGemini.failure("Не вдалося відтворити голос Gemini.") }
+                    speechPlayer = player
+                    guard player.play() else { throw RayError.failure("Не вдалося відтворити голос.") }
                 } catch is CancellationError {} catch {
                     guard !Task.isCancelled else { return }
                     speakLocally(text)
@@ -138,8 +135,8 @@ final class GlassesModel: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--screenshot") { return }
         #endif
-        if geminiModel == "gemini-2.5-flash" { geminiModel = "gemini-3.5-flash-lite" }
-        if ttsProvider == "piper" || (ttsProvider == "supertonic" && !RaySupertonic.available) { ttsProvider = "azure" }
+        if ttsProvider == "piper" || ttsProvider == "gemini" { ttsProvider = "supertonic" }
+        if ttsProvider == "supertonic" && !RaySupertonic.available { ttsProvider = "system" }
         configureSDK()
     }
 
@@ -244,7 +241,7 @@ final class GlassesModel: ObservableObject {
                     if state == .started { self.attachInputs(newSession); await self.refreshCameraPermission() }
                     if state == .stopped {
                         self.previewEnabled = false
-                        self.stillResult = .failure(RayGemini.failure("Окуляри відключено."))
+                        self.stillResult = .failure(RayError.failure("Окуляри відключено."))
                         self.cameraAuthorized = false
                         self.resetCamera()
                         self.sharedCamera = nil
@@ -287,7 +284,7 @@ final class GlassesModel: ObservableObject {
         session = nil
         sessionState = .idle
         previewEnabled = false
-        stillResult = .failure(RayGemini.failure("Сесію окулярів втрачено."))
+        stillResult = .failure(RayError.failure("Сесію окулярів втрачено."))
         cameraAuthorized = false
         photoPending = false
         resetCamera()
@@ -329,7 +326,7 @@ final class GlassesModel: ObservableObject {
     private func cameraCapability(_ session: DeviceSession) throws -> MWDATCamera.Camera {
         if let sharedCamera { return sharedCamera }
         guard let value = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .high, frameRate: 30)) else {
-            throw RayGemini.failure("Камера недоступна.")
+            throw RayError.failure("Камера недоступна.")
         }
         sharedCamera = value
         return value
@@ -339,7 +336,7 @@ final class GlassesModel: ObservableObject {
             if !photoNeedsStop { return }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw RayGemini.failure("Камера ще завершує фотозйомку. Перепідключіть окуляри.")
+        throw RayError.failure("Камера ще завершує фотозйомку. Перепідключіть окуляри.")
     }
     func startCamera(askPermission: Bool = true) async {
         guard let wearables, let session, available, sessionState == .started, camera == nil, stillCamera == nil, !requestingCamera, !photoPending else { return }
@@ -526,7 +523,7 @@ final class GlassesModel: ObservableObject {
         guard !photoPending, !analyzing, recordingSince == nil else { return }
         do {
             let data = try await captureStill(forAnalysis: true)
-            guard let image = UIImage(data: data) else { throw RayGemini.failure("Не вдалося відкрити фото.") }
+            guard let image = UIImage(data: data) else { throw RayError.failure("Не вдалося відкрити фото.") }
             await recognize(image)
         } catch { message = error.localizedDescription }
     }
@@ -540,15 +537,15 @@ final class GlassesModel: ObservableObject {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
-        guard sessionState == .started else { throw RayGemini.failure("Не вдалося підключити окуляри. Перевірте з’єднання.") }
+        guard sessionState == .started else { throw RayError.failure("Не вдалося підключити окуляри. Перевірте з’єднання.") }
         let data = try await captureStill(forAnalysis: true)
         defer { stillResult = nil }
-        guard let image = UIImage(data: data) else { throw RayGemini.failure("Не вдалося прочитати знімок.") }
+        guard let image = UIImage(data: data) else { throw RayError.failure("Не вдалося прочитати знімок.") }
         return image
     }
     private func captureStill(forAnalysis: Bool = false) async throws -> Data {
         guard let wearables, let session, sessionState == .started, !photoPending, !requestingCamera, recordingSince == nil else {
-            throw RayGemini.failure("Камера зайнята або окуляри не підключені.")
+            throw RayError.failure("Камера зайнята або окуляри не підключені.")
         }
         photoPending = true
         captureStatus = "Підготовка камери…"; captureProgress = nil; captureTransferDetails = ""
@@ -579,7 +576,7 @@ final class GlassesModel: ObservableObject {
             }
         }
         if try await wearables.checkPermissionStatus(.camera) != .granted {
-            guard try await wearables.requestPermission(.camera) == .granted else { throw RayGemini.failure("Доступ до камери відхилено.") }
+            guard try await wearables.requestPermission(.camera) == .granted else { throw RayError.failure("Доступ до камери відхилено.") }
         }
         cameraAuthorized = true
         if camera != nil {
@@ -589,9 +586,9 @@ final class GlassesModel: ObservableObject {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
-        guard camera == nil, available, sessionID == id, sessionState == .started else { throw RayGemini.failure("Не вдалося звільнити камеру.") }
+        guard camera == nil, available, sessionID == id, sessionState == .started else { throw RayError.failure("Не вдалося звільнити камеру.") }
         try await waitForPhotoStop()
-        guard sessionID == id, sessionState == .started else { throw RayGemini.failure("Окуляри відключено.") }
+        guard sessionID == id, sessionState == .started else { throw RayError.failure("Окуляри відключено.") }
         stillTokens.clear()
         let standalone = try cameraCapability(session)
         stillCamera = standalone
@@ -652,7 +649,7 @@ final class GlassesModel: ObservableObject {
         let waitStarted = Date()
         while true {
             try Task.checkCancellation()
-            guard sessionID == id, sessionState == .started else { throw RayGemini.failure("Окуляри відключено.") }
+            guard sessionID == id, sessionState == .started else { throw RayError.failure("Окуляри відключено.") }
             if let result = stillResult {
                 let data = try result.get()
                 if let image = UIImage(data: data), let cg = image.cgImage { lastPhotoSize = "\(cg.width) × \(cg.height)" }
@@ -670,11 +667,11 @@ final class GlassesModel: ObservableObject {
             if let last = lastTransferAt {
                 if now.timeIntervalSince(last) >= 30 {
                     lastTransferSpeed = "Передавання зупинилось"
-                    throw RayGemini.failure(String(format: "Передавання фото зупинилося на 30 с. Отримано %.2f МБ із %.2f МБ.", lastTransferBytes / 1_000_000, expectedTransferBytes / 1_000_000))
+                    throw RayError.failure(String(format: "Передавання фото зупинилося на 30 с. Отримано %.2f МБ із %.2f МБ.", lastTransferBytes / 1_000_000, expectedTransferBytes / 1_000_000))
                 }
             } else if now.timeIntervalSince(shutterAt ?? waitStarted) >= 60 {
                 lastTransferSpeed = "Дані не надійшли"
-                throw RayGemini.failure("Фото не почало передаватися протягом 60 с. Перевірте підключення окулярів.")
+                throw RayError.failure("Фото не почало передаватися протягом 60 с. Перевірте підключення окулярів.")
             }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -696,14 +693,12 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     func recognize(_ image: UIImage) async {
-        if aiProvider == "gemini" || aiProvider == "groq" {
+        if RayLocalAI.shared.ready {
             guard !analyzing else { return }
             analyzing = true
             defer { analyzing = false }
             do {
-                let prompt = "Опиши, що видно. Прочитай написи. Відповідай українською."
-                if aiProvider == "groq" { analysis = try await RayGroq.answer(prompt: prompt, image: image) }
-                else { analysis = try await RayGemini.ask(model: geminiModel, prompt: prompt, image: image) }
+                analysis = try await RayLocalAI.shared.answer("Опиши, що видно. Прочитай написи.", image: image)
                 remember(image, result: analysis)
                 if speakResults { speak(analysis) }
             } catch { message = error.localizedDescription }

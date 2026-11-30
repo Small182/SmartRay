@@ -72,12 +72,12 @@ private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
 struct Dashboard: View {
     @StateObject private var model = GlassesModel()
     @StateObject private var live = RayLive()
+    @ObservedObject private var localAI = RayLocalAI.shared
+    @State private var confirmRemoveModels = false
     @StateObject private var location = RayLocation()
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
-    @AppStorage("liveVoice") private var liveVoice = "Kore"
-    @AppStorage("liveProvider") private var liveProvider = "auto"
     @State private var azureKey = ""
     @State private var azureStatus = ""
     @AppStorage("azureSpeechRegion") private var azureRegion = ""
@@ -87,9 +87,6 @@ struct Dashboard: View {
     @State private var voiceDownloadStatus = ""
     @State private var tavilyKey = ""
     @State private var tavilyStatus = ""
-    @State private var groqKey = ""
-    @State private var groqStatus = ""
-    @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
     @AppStorage("liveConsent") private var liveConsent = false
@@ -103,11 +100,7 @@ struct Dashboard: View {
     @State private var confirmClearChat = false
     @State private var requestToDelete: RayEntry?
     @FocusState private var keyboardFocused: Bool
-    @State private var availableModels: [String] = RayGemini.defaultModels
     @State private var showPicker = false
-    @State private var apiKey = ""
-    @State private var apiStatus = ""
-    @State private var apiTesting = false
     @State private var question = ""
     @State private var fullScreenCamera = false
     @State private var selected: RayEntry?
@@ -170,10 +163,8 @@ struct Dashboard: View {
             if enabled { location.refresh() } else { location.clear() }
         }
         .onAppear {
-            apiKey = RayGemini.key() ?? ""
             azureKey = RayAzureVoice.key() ?? ""
             tavilyKey = RayTavily.key() ?? ""
-            groqKey = RayGroq.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
             model.onBeforeRecording = { if live.active || live.armed { live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
@@ -203,7 +194,11 @@ struct Dashboard: View {
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
             Button("Увімкнути") { liveConsent = true; startChat(waitForWake: wakeAfterConsent) }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Після активації голос і знімок лише за візуальним запитом передаватимуться вибраному сервісу Gemini або Groq. У режимі Автоматично можливе перемикання між ними. До активації розпізнавання ключової фрази відбувається локально.") }
+        } message: { Text("Голос і фотографії обробляються локально на iPhone. Якщо ввімкнено пошук, пошукові слова та розпізнані ознаки предмета передаються пошуковому сервісу.") }
+        .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
+            Button("Видалити", role: .destructive) { localAI.removeModels() }
+            Button("Скасувати", role: .cancel) {}
+        } message: { Text("Історія чату залишиться. Для наступних запитів потрібно буде завантажити моделі знову.") }
         .confirmationDialog("Очистити чат?", isPresented: $confirmClearChat, titleVisibility: .visible) {
             Button("Очистити", role: .destructive) { live.shutdown(); live.clearChat() }
             Button("Скасувати", role: .cancel) {}
@@ -469,7 +464,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label(model.aiProvider == "gemini" ? "Google Gemini" : model.aiProvider == "groq" ? "Groq · Qwen" : "Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("Локальний AI · MLX", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -523,9 +518,9 @@ struct Dashboard: View {
         chatStartTask?.cancel()
         chatStartTask = Task {
             if waitForWake {
-                await live.enable(wake: true, model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+                await live.enable(wake: true, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
             } else {
-                await live.startConversation(model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+                await live.startConversation(frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
             }
         }
     }
@@ -760,44 +755,20 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                Picker("Режим AI", selection: $model.aiProvider) {
-                    Text("Google Gemini").tag("gemini")
-                    Text("Groq").tag("groq")
-                    Text("Apple Vision").tag("vision")
+                LabeledContent("Чат", value: "Qwen 2.5 3B")
+                LabeledContent("Камера", value: "SmolVLM2 2.2B")
+                LabeledContent("Розпізнавання", value: "Whisper Base")
+                LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
+                if localAI.preparing { ProgressView() }
+                if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
+                Button(localAI.ready ? "Перевірити моделі" : "Завантажити локальні моделі (~5 ГБ)") {
+                    Task { await localAI.prepare() }
+                }.disabled(localAI.preparing || localAI.generating || live.active || live.armed)
+                if localAI.ready {
+                    Button("Видалити моделі", role: .destructive) { confirmRemoveModels = true }
+                        .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 }
-                if model.aiProvider == "gemini" {
-                    SecureField("API-ключ", text: $apiKey).textInputAutocapitalization(.never).autocorrectionDisabled().focused($keyboardFocused).submitLabel(.done).onSubmit { keyboardFocused = false }
-                    Button("Зберегти ключ") {
-                        keyboardFocused = false
-                        apiStatus = RayGemini.store(apiKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
-                    }
-                    Picker("Модель Gemini", selection: $model.geminiModel) {
-                        ForEach(Array(Set(availableModels + [model.geminiModel])).sorted(), id: \.self) { Text(RayGemini.modelTitle($0)).tag($0) }
-                    }
-                    Button("Оновити список моделей", systemImage: "arrow.clockwise") {
-                        keyboardFocused = false
-                        Task {
-                            apiTesting = true
-                            defer { apiTesting = false }
-                            do {
-                                let models = try await RayGemini.models()
-                                availableModels = models
-                                if !models.contains(model.geminiModel), let first = models.first { model.geminiModel = first }
-                                apiStatus = "Доступні моделі: \(models.count)"
-                            } catch { apiStatus = error.localizedDescription }
-                        }
-                    }.disabled(apiTesting)
-                    Button("Перевірити підключення") {
-                        Task {
-                            apiTesting = true
-                            defer { apiTesting = false }
-                            do { apiStatus = try await RayGemini.ask(model: model.geminiModel, prompt: "Відповідай тільки: Підключено", image: nil) }
-                            catch { apiStatus = error.localizedDescription }
-                        }
-                    }.disabled(apiTesting)
-                    if !apiStatus.isEmpty { Text(apiStatus).font(.footnote) }
-                    Text("Кадр надсилається Google лише під час запиту.").font(.footnote).foregroundStyle(.secondary)
-                }
+                Text("Одноразове завантаження через Wi-Fi. Після цього чат, розпізнавання голосу та фото не потребують API. Для MLX-аналізу SmartRay має бути на екрані. Пошук обробляється локальним AI.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Озвучувати результати", isOn: $model.speakResults)
                 Picker("Мова озвучення", selection: $model.voiceLanguage) {
                     Text("Українська").tag("uk-UA")
@@ -806,24 +777,7 @@ struct Dashboard: View {
 
             }
             ttsSettingsSection
-            groqSettingsSection
             Section("Рей · голосовий діалог") {
-                Picker("Сервіс", selection: $liveProvider) {
-                    Text("Автоматично").tag("auto")
-                    Text("Gemini Live").tag("gemini")
-                    Text("SmartRay Live · Groq").tag("groq")
-                }
-                Text("Groq: Whisper українською, GPT-OSS / Qwen, вибраний синтезатор мовлення. Кадр передається лише на репліку, якщо камера ввімкнена. Для актуальних запитів використовується Browser Search. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
-                Picker("Модель Live", selection: $liveModel) {
-                    Text("Gemini 3.8 Live").tag("gemini-3.8-live")
-                    Text("Gemini 3.8 Live · Extended Thinking").tag("gemini-3.8-live-extended-thinking")
-                }
-                Picker("Голос", selection: $liveVoice) {
-                    ForEach(RayLive.voices, id: \.self) { Text($0).tag($0) }
-                }
-                Button("Прослухати голос Gemini Live", systemImage: "speaker.wave.2") {
-                    Task { await live.enable(wake: false, model: liveModel, voice: liveVoice, frame: { nil }, preview: true) }
-                }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
                 if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
                 LabeledContent("Стан асистента", value: live.status)
@@ -831,7 +785,7 @@ struct Dashboard: View {
                     startChat(waitForWake: true)
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
                 Toggle("Знімок за запитом у чаті", isOn: $liveVision)
-                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське локальне розпізнавання недоступне, спробуйте Hey Ray або натисніть мікрофон. Кнопка «Вийти» повністю вимикає асистента. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
+                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка «Вийти» повністю вимикає асистента. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -841,7 +795,6 @@ struct Dashboard: View {
             Picker("Синтезатор", selection: $model.ttsProvider) {
                 Text("Microsoft Neural · онлайн").tag("azure")
                 if RaySupertonic.available { Text("Supertonic 3 · офлайн").tag("supertonic") }
-                Text("Gemini TTS").tag("gemini")
                 Text("Системний iOS").tag("system")
             }
             Picker("Мова озвучення", selection: $model.voiceLanguage) {
@@ -887,28 +840,10 @@ struct Dashboard: View {
             Button("Прослухати голос", systemImage: "speaker.wave.2") {
                 model.speak(model.voiceLanguage == "en-US" ? "Hello! I am Ray, your voice assistant. How can I help?" : "Привіт! Я Рей, твоя голосова помічниця. Чим можу допомогти?")
             }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo || downloadingVoice)
-            Text("Озвучення використовується для Groq та результатів аналізу. Gemini Live має власний голос.").font(.footnote).foregroundStyle(.secondary)
+            Text("Озвучення чату та результатів аналізу. Supertonic та системний голос працюють без інтернету.").font(.footnote).foregroundStyle(.secondary)
         }
     }
     
-    private var groqSettingsSection: some View {
-        Section("Groq") {
-            SecureField("Groq API-ключ", text: $groqKey)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().focused($keyboardFocused)
-            Button("Зберегти ключ Groq") {
-                keyboardFocused = false
-                groqStatus = RayGroq.store(groqKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
-            }
-            Button("Перевірити Groq") {
-                Task {
-                    do { groqStatus = try await RayGroq.answer(prompt: "Відповідай лише: Підключено") }
-                    catch { groqStatus = error.localizedDescription }
-                }
-            }
-            if !groqStatus.isEmpty { Text(groqStatus).font(.footnote) }
-            Link("Створити API-ключ Groq", destination: URL(string: "https://console.groq.com/keys")!)
-        }
-    }
     private var mediaSettings: some View {
         Form {
             Section("Камера") {
@@ -941,14 +876,14 @@ struct Dashboard: View {
                     }
                     if !tavilyStatus.isEmpty { Text(tavilyStatus).font(.caption) }
                     Link("Отримати безкоштовний ключ", destination: URL(string: "https://app.tavily.com")!)
-                    Text("Tavily: 1000 безкоштовних кредитів щомісяця. Використовується для актуальних запитів Groq; пошуковий запит передається Tavily. Без ключа працює резервний пошук Groq.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Tavily: 1000 безкоштовних кредитів щомісяця. Пошуковий запит передається Tavily, відповіді формуються на iPhone. Без ключа працює DuckDuckGo.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Toggle("Дозволити визначення міста", isOn: $shareCity)
                 if shareCity {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів використовується Tavily, Browser Search у Groq або резервний DuckDuckGo. Google Search Grounding не вмикається автоматично, щоб уникнути платних пошукових запитів. Використовуйте ключі без платного білінгу. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. AI аналізує результати локально. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)

@@ -13,3 +13,6 @@ This list documents intended integrations, not a claim that upstream source has 
 
 - Supertonic Swift 0.6.1: MIT. ONNX Runtime: MIT. Model weights are separately downloaded by the user under BigScience Open RAIL-M, not bundled or relicensed under AGPL. See https://github.com/onethreeeseven/supertonic.swift/blob/0.6.1/MODEL-LICENSE before downloading. Review compatibility before any future bundled distribution.
 - Azure Speech: external Microsoft service; user supplies own subscription key and region. Text sent to Microsoft when Azure synthesis is selected. Use F0 for the free tier.
+
+## Local AI
+- On-device MLX architecture adapted from OpenVision (MIT), https://github.com/rayl15/OpenVision/tree/b1e2350d0b37b7ca273f6e3c505dec254bd78370. MLX / mlx-swift-lm (MIT), Hugging Face Swift (Apache-2.0), WhisperKit (MIT). Model weights are downloaded separately on the device; model-specific licenses apply. Qwen2.5-3B-Instruct has its own Qwen Research license; SmolVLM2 has Apache-2.0. Review model cards before redistribution. No cloud LLM APIs are used.

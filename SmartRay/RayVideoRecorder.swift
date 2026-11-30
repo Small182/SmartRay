@@ -24,9 +24,9 @@ import CoreVideo
         do {
             try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.allowBluetooth, .mixWithOthers])
             try session.setActive(true)
-            guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { throw RayGemini.failure("Немає Bluetooth-мікрофона.") }
+            guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { throw RayError.failure("Немає Bluetooth-мікрофона.") }
             try session.setPreferredInput(port)
-            guard session.currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { throw RayGemini.failure("Bluetooth-мікрофон не активний.") }
+            guard session.currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { throw RayError.failure("Bluetooth-мікрофон не активний.") }
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
             let recorder = try AVAudioRecorder(url: output, settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -34,7 +34,7 @@ import CoreVideo
                 AVNumberOfChannelsKey: 1,
                 AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
             ])
-            guard recorder.record() else { throw RayGemini.failure("Не вдалося почати аудіозапис.") }
+            guard recorder.record() else { throw RayError.failure("Не вдалося почати аудіозапис.") }
             audioRecorder = recorder; audioURL = output; audioStarted = Date()
         } catch {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -58,9 +58,9 @@ import CoreVideo
                 let i = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height])
                 i.expectsMediaDataInRealTime = true
                 let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height, kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true])
-                guard w.canAdd(i) else { throw RayGemini.failure("Не вдалося створити відеодоріжку.") }
+                guard w.canAdd(i) else { throw RayError.failure("Не вдалося створити відеодоріжку.") }
                 w.add(i)
-                guard w.startWriting() else { throw w.error ?? RayGemini.failure("Помилка запису.") }
+                guard w.startWriting() else { throw w.error ?? RayError.failure("Помилка запису.") }
                 w.startSession(atSourceTime: .zero)
                 writer = w; input = i; adaptor = a; url = output
                 started = Date()
@@ -80,10 +80,10 @@ import CoreVideo
     }
     func finish() async throws -> URL {
         if let failure { throw failure }
-        guard let writer, let input, let url else { throw RayGemini.failure("Немає кадрів для запису.") }
+        guard let writer, let input, let url else { throw RayError.failure("Немає кадрів для запису.") }
         input.markAsFinished()
         await writer.finishWriting()
-        guard writer.status == .completed else { throw writer.error ?? RayGemini.failure("Не вдалося завершити відео.") }
+        guard writer.status == .completed else { throw writer.error ?? RayError.failure("Не вдалося завершити відео.") }
         guard let audioURL, let audioStarted else { return url }
         defer { try? FileManager.default.removeItem(at: audioURL) }
         do {

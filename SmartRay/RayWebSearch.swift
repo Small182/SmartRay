@@ -74,7 +74,7 @@ enum RayTavily {
         let (data, response) = try await URLSession.shared.data(for: req)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let results = obj["results"] as? [[String: Any]] else { throw RayGemini.failure("Пошук Tavily недоступний.") }
+              let results = obj["results"] as? [[String: Any]] else { throw RayError.failure("Пошук Tavily недоступний.") }
         return results.prefix(6).compactMap { result in
             guard let url = result["url"] as? String, let parsed = URL(string: url), parsed.scheme == "https" || parsed.scheme == "http",
                   let content = result["content"] as? String, !content.isEmpty else { return nil }

@@ -57,7 +57,7 @@ struct RayNetworkSettings: View {
                 Button("Перевірити підключення", systemImage: "arrow.clockwise") {
                     Task { await refresh() }
                 }.disabled(checking)
-                Text("Назва мережі може бути прихована iOS через дозволи або підпис застосунку. Перевірка Google не витрачає квоту Gemini.").font(.footnote).foregroundStyle(.secondary)
+                Text("Назва мережі може бути прихована iOS через дозволи або підпис застосунку. Перевірка не використовує AI.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .task { await refresh() }

@@ -32,11 +32,11 @@ enum RayAzureVoice {
 
     static func audio(_ text: String) async throws -> Data {
         let d = UserDefaults.standard
-        guard let key = key(), !key.isEmpty else { throw RayGemini.failure("Збережіть ключ Azure Speech.") }
+        guard let key = key(), !key.isEmpty else { throw RayError.failure("Збережіть ключ Azure Speech.") }
         let region = (d.string(forKey: "azureSpeechRegion") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard region.range(of: #"^[a-z0-9]{2,40}$"#, options: .regularExpression) != nil,
               let url = URL(string: "https://\(region).tts.speech.microsoft.com/cognitiveservices/v1") else {
-            throw RayGemini.failure("Вкажіть регіон Azure Speech.")
+            throw RayError.failure("Вкажіть регіон Azure Speech.")
         }
         let english = RaySpeech.language == "en-US"
         let male = d.string(forKey: "azureSpeechVoice") == "male"
@@ -53,7 +53,7 @@ enum RayAzureVoice {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200, data.count > 44, data.starts(with: Data("RIFF".utf8)) else {
-            throw RayGemini.failure(status == 429 ? "Ліміт Azure Speech вичерпано або сервіс зайнятий." : "Azure Speech: HTTP \(status)")
+            throw RayError.failure(status == 429 ? "Ліміт Azure Speech вичерпано або сервіс зайнятий." : "Azure Speech: HTTP \(status)")
         }
         return data
     }
@@ -78,14 +78,14 @@ actor RaySupertonic {
         _ = try await ModelAssets.download(to: directory)
     }
     func audio(_ text: String) async throws -> Data {
-        guard Self.assets.isComplete else { throw RayGemini.failure("Завантажте модель Supertonic у параметрах.") }
+        guard Self.assets.isComplete else { throw RayError.failure("Завантажте модель Supertonic у параметрах.") }
         if engine == nil { engine = try Supertonic(assets: Self.assets, threads: 2) }
-        guard let engine else { throw RayGemini.failure("Supertonic недоступний.") }
+        guard let engine else { throw RayError.failure("Supertonic недоступний.") }
         let voice = Voice(rawValue: UserDefaults.standard.string(forKey: "supertonicVoice") ?? "F1") ?? .female1
         let lang: SynthesisLanguage = RaySpeech.language == "en-US" ? .english : .ukrainian
         let audio = try await engine.synthesize(text, in: lang, with: voice, options: SynthesisOptions(quality: .balanced))
         try Task.checkCancellation()
-        guard !audio.samples.isEmpty else { throw RayGemini.failure("Supertonic не повернув звук.") }
+        guard !audio.samples.isEmpty else { throw RayError.failure("Supertonic не повернув звук.") }
         return audio.wavData
     }
 }
@@ -96,18 +96,19 @@ actor RaySupertonic {
     nonisolated static let available = false
     struct UnavailableAssets { let isComplete = false }
     nonisolated static var assets: UnavailableAssets { UnavailableAssets() }
-    func download() async throws { throw RayGemini.failure("Supertonic недоступний у цій збірці.") }
-    func audio(_ text: String) async throws -> Data { throw RayGemini.failure("Supertonic недоступний у цій збірці.") }
+    func download() async throws { throw RayError.failure("Supertonic недоступний у цій збірці.") }
+    func audio(_ text: String) async throws -> Data { throw RayError.failure("Supertonic недоступний у цій збірці.") }
 }
 #endif
 
 enum RaySpeech {
     static var language: String { UserDefaults.standard.string(forKey: "voiceLanguage") == "en-US" ? "en-US" : "uk-UA" }
     static var provider: String {
-        let stored = UserDefaults.standard.string(forKey: "ttsProvider") ?? "azure"
-        return stored == "piper" || (stored == "supertonic" && !RaySupertonic.available) ? "azure" : stored
+        let stored = UserDefaults.standard.string(forKey: "ttsProvider") ?? "supertonic"
+        if stored == "supertonic" && !RaySupertonic.available { return "system" }
+        return ["system","azure","supertonic"].contains(stored) ? stored : "supertonic"
     }
-    static func audio(text: String, geminiVoice: String) async throws -> Data? {
+    static func audio(text: String) async throws -> Data? {
         let clean = RaySpokenNumbers.normalize(text, language: language).replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[*_#~]+"#, with: "", options: .regularExpression)
@@ -123,8 +124,6 @@ enum RaySpeech {
             }
         case "supertonic":
             return try await RaySupertonic.shared.audio(clean)
-        case "gemini":
-            return try await RayGemini.speech(text: clean, voice: geminiVoice)
         default:
             return nil
         }
