@@ -15,7 +15,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published var active = false
     @Published private(set) var starting = false
     var isReady: Bool { active && ready && !previewOnly }
-    var canSendText: Bool { isReady && (!usingGroq || !groqBusy) }
+    var canSendText: Bool { (isReady && (!usingGroq || !groqBusy)) || (armed && !active && !starting && engine != nil) }
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
@@ -105,6 +105,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var liveModel = "gemini-3.8-live"
     private var voice = "Kore"
     private var useWake = false
+    private var pendingWakeText: String?
+    private var wakeLanguage = "uk-UA"
     private var previewOnly = false
     @Published private(set) var speaking = false
     @Published private(set) var speechPaused = false
@@ -170,11 +172,17 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     func startConversation(model: String, voice: String, frame: @escaping () async throws -> UIImage?) async {
         guard !starting else { return }
         if active && !previewOnly { return }
+        if armed && engine != nil { await activateWake(heard: false); return }
         if engine != nil { shutdown() }
         await enable(wake: false, model: model, voice: voice, frame: frame)
     }
 
     func sendText(_ prompt: String) async {
+        if armed && !active && engine != nil {
+            pendingWakeText = prompt
+            await activateWake(heard: false)
+            return
+        }
         guard isReady else { return }
         if usingGroq { startGroqTurn(prompt: prompt); return }
         guard let socket else { return }
@@ -217,6 +225,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 status = "Локальне розпізнавання недоступне. Вимкніть активацію фразою та запустіть вручну."; return
             }
             recognizer = r
+            wakeLanguage = r.locale.identifier
         }
         do {
             let session = AVAudioSession.sharedInstance()
@@ -229,6 +238,11 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             if !preview {
                 guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else { throw RayGemini.failure("Bluetooth-мікрофон окулярів недоступний.") }
                 try session.setPreferredInput(port)
+                for _ in 0..<20 {
+                    if session.currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                    guard generation == startID else { return }
+                }
                 guard session.currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { throw RayGemini.failure("Не вдалося вибрати Bluetooth-мікрофон.") }
             }
             let audio = AVAudioEngine()
@@ -277,6 +291,21 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
 
     private var recognitionGeneration = 0
 
+    private func activateWake(heard: Bool) async {
+        guard armed, !active, engine != nil else { return }
+        recognitionGeneration += 1
+        speechRequest?.endAudio(); speechRequest = nil
+        recognition?.cancel(); recognition = nil
+        heardWake = heard
+        status = heard ? "Фразу розпізнано · підключення…" : "Підключення…"
+        if heard { cue(ready: false) }
+        await open()
+    }
+
+    func returnToStandby() {
+        if armed && active { endSession() }
+    }
+
     private func startRecognition() {
         guard armed, !active, let recognizer else { return }
         recognitionGeneration += 1
@@ -287,23 +316,24 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
         req.taskHint = .search
-        req.contextualStrings = ["Рей", "Привіт Рей", "Ray", "Hey Ray"]
+        req.contextualStrings = ["Привіт Рей", "Привіт, Рей", "Hey Ray", "Hi Ray", "Privit Ray"]
         speechRequest = req
-        status = "Очікую «Привіт, Рей»"
+        status = wakeLanguage.lowercased().hasPrefix("uk") ? "Очікую «Привіт, Рей»" : "Очікую «Hey Ray» · українська локально недоступна"
         recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
             Task { @MainActor in
                 guard let self, self.armed, !self.active, self.speechRequest === req else { return }
-                let words = result?.bestTranscription.formattedString.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init) ?? []
-                if words.contains("рей") || words.contains("ray") {
-                    self.speechRequest?.endAudio(); self.speechRequest = nil
-                    self.recognition?.cancel(); self.recognition = nil
-                    self.heardWake = true
-                    self.status = "Фразу розпізнано · підключення…"
-                    self.cue(ready: false)
-                    await self.open()
+                let alternatives = result?.transcriptions.prefix(3).map(\.formattedString) ?? []
+                let matches = alternatives.contains { phrase in
+                    let words = phrase.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+                    let normalized = " " + words.joined(separator: " ") + " "
+                    let allowed = ["привіт рей", "привіт рейі", "привіт рэй", "привіт рею", "hey ray", "hey rey", "hi ray", "privit ray", "privet ray", "pre vet ray"]
+                    return allowed.contains { normalized.contains(" " + $0 + " ") }
+                }
+                if matches {
+                    await self.activateWake(heard: true)
                 } else if error != nil || result?.isFinal == true {
                     self.speechRequest = nil
-                    try? await Task.sleep(for: .seconds(1))
+                    try? await Task.sleep(for: .milliseconds(350))
                     if self.armed && !self.active && self.recognitionGeneration == generation && self.speechRequest == nil { self.startRecognition() }
                 }
             }
@@ -388,7 +418,11 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         self.ready = true; self.status = "Рей слухає"
                         if !self.previewOnly {
                             self.cue(ready: true)
-                            if self.heardWake {
+                            if let prompt = self.pendingWakeText {
+                                self.pendingWakeText = nil
+                                await self.sendText(prompt)
+                            } else if self.heardWake {
+                                self.heardWake = false
                                 self.messages.append(RayChatMessage(user: true, text: "Привіт, Рей"))
                                 try await self.send(["realtimeInput": ["text": "Користувач щойно активував тебе фразою «Привіт, Рей». Скажи коротко українською: «Привіт! Я слухаю.»"]], ws)
                             }
@@ -453,7 +487,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.socket === ws, !Task.isCancelled else { return }
-                if Date().timeIntervalSince(self.lastActivity) > 30 && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
+                if Date().timeIntervalSince(self.lastActivity) > (self.ready ? 90 : 30) && !self.speaking && self.liveToolTask == nil && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
 
             }
         }
@@ -526,6 +560,13 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             startGroqTurn(prompt: nil, preview: true)
         } else {
             cue(ready: true)
+            if let prompt = pendingWakeText {
+                pendingWakeText = nil
+                startGroqTurn(prompt: prompt)
+            } else if heardWake {
+                heardWake = false
+                startGroqTurn(wakeAcknowledgement: true)
+            }
         }
     }
     private func acceptGroq(_ pcm: Data, voiced: Bool) {
@@ -549,7 +590,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             if enoughSpeech { startGroqTurn(pcm: data) }
         }
     }
-    private func startGroqTurn(prompt: String? = nil, pcm: Data? = nil, preview: Bool = false) {
+    private func startGroqTurn(prompt: String? = nil, pcm: Data? = nil, preview: Bool = false, wakeAcknowledgement: Bool = false) {
         guard !groqBusy else { return }
         groqBusy = true
         let id = generation
@@ -565,7 +606,11 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             }
             do {
                 var answer = "Привіт! Я Рей, твоя голосова помічниця."
-                if !preview {
+                if wakeAcknowledgement {
+                    self.messages.append(RayChatMessage(user: true, text: "Привіт, Рей"))
+                    answer = "Привіт! Я слухаю."
+                    self.messages.append(RayChatMessage(user: false, text: answer))
+                } else if !preview {
                     self.status = "Розпізнавання мовлення…"
                     var question = prompt ?? ""
                     if let pcm { question = try await RayGroq.transcribe(pcm) }
@@ -606,6 +651,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 self.speaking = true
                 self.speechPaused = false
                 defer { if self.generation == id { self.speaking = false; self.speechPaused = false } }
+                if wakeAcknowledgement { try await Task.sleep(for: .milliseconds(280)) }
                 try await self.speakGroqReply(RayReply.spoken(answer), generation: id)
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
@@ -724,6 +770,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         resetSpeechPlayback(); discardLiveAudio = false
         groqPlaybackID = nil
         groqPCM.removeAll(); groqPreRoll.removeAll()
+        pendingWakeText = nil
         ready = false; active = false
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
         liveToolID = UUID(); liveToolTask?.cancel(); liveToolTask = nil
@@ -742,6 +789,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         groqPCM.removeAll(); groqPreRoll.removeAll()
         serviceName = ""
         generation = UUID()
+        recognitionGeneration += 1; pendingWakeText = nil
         starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil

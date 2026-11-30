@@ -94,6 +94,7 @@ struct Dashboard: View {
     @AppStorage("liveVision") private var liveVision = true
     @AppStorage("liveConsent") private var liveConsent = false
     @State private var confirmLive = false
+    @State private var wakeAfterConsent = false
     @State private var chatStartTask: Task<Void, Never>?
     @AppStorage("startupTab") private var startupTab: RayTab = .home
     @State private var didApplyStartupTab = false
@@ -137,8 +138,20 @@ struct Dashboard: View {
         .onChange(of: tab) { old, next in
             keyboardFocused = false
             guard screenshotMode == nil else { return }
-            if next == .chat { startChat() }
-            else if old == .chat {
+            if next == .chat {
+                if !live.armed && !live.active { startChat(waitForWake: liveWake) }
+            } else if old == .chat {
+                chatStartTask?.cancel(); chatStartTask = nil
+                if live.armed { live.returnToStandby() }
+                else { live.shutdown() }
+            }
+        }
+        .onChange(of: liveWake) { _, enabled in
+            guard screenshotMode == nil else { return }
+            if enabled {
+                if live.active && !live.armed { live.shutdown() }
+                if !live.armed { startChat(waitForWake: true) }
+            } else if live.armed {
                 chatStartTask?.cancel(); chatStartTask = nil
                 live.shutdown()
             }
@@ -188,7 +201,7 @@ struct Dashboard: View {
     private var dashboardDialogs: some View {
         dashboardTabs
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
-            Button("Увімкнути") { liveConsent = true; startChat() }
+            Button("Увімкнути") { liveConsent = true; startChat(waitForWake: wakeAfterConsent) }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Після активації голос і знімок лише за візуальним запитом передаватимуться вибраному сервісу Gemini або Groq. У режимі Автоматично можливе перемикання між ними. До активації розпізнавання ключової фрази відбувається локально.") }
         .confirmationDialog("Очистити чат?", isPresented: $confirmClearChat, titleVisibility: .visible) {
@@ -503,13 +516,17 @@ struct Dashboard: View {
         }.background(Color(uiColor: .systemGroupedBackground))
     }
 
-    private func startChat() {
-        guard tab == .chat, model.recordingSince == nil, !model.finishingVideo else { return }
-        guard liveConsent else { confirmLive = true; return }
-        guard !live.active && !live.starting else { return }
+    private func startChat(waitForWake: Bool = false) {
+        guard (tab == .chat || waitForWake), model.recordingSince == nil, !model.finishingVideo else { return }
+        guard liveConsent else { wakeAfterConsent = waitForWake; confirmLive = true; return }
+        guard !live.active && !live.starting, !(waitForWake && live.armed) else { return }
         chatStartTask?.cancel()
         chatStartTask = Task {
-            await live.startConversation(model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+            if waitForWake {
+                await live.enable(wake: true, model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+            } else {
+                await live.startConversation(model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
+            }
         }
     }
 
@@ -517,10 +534,11 @@ struct Dashboard: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button {
-                    if live.active || live.starting || live.armed { chatStartTask?.cancel(); live.shutdown() }
+                    if live.starting { chatStartTask?.cancel(); live.shutdown() }
+                    else if live.active { if live.armed { live.returnToStandby() } else { live.shutdown() } }
                     else { startChat() }
                 } label: {
-                    Image(systemName: live.active || live.starting || live.armed ? "stop.fill" : "mic.fill")
+                    Image(systemName: live.active || live.starting ? "stop.fill" : "mic.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.white).frame(width: 44, height: 44)
                         .background(rayBlue, in: Circle())
@@ -808,12 +826,12 @@ struct Dashboard: View {
                 }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
                 if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
-                Button("Увімкнути очікування «Рей»") {
-                    guard liveConsent else { tab = .chat; return }
-                    Task { await live.enable(wake: true, model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() }) }
+                LabeledContent("Стан асистента", value: live.status)
+                Button("Почати очікування фрази") {
+                    startChat(waitForWake: true)
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
                 Toggle("Знімок за запитом у чаті", isOn: $liveVision)
-                Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
+                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське локальне розпізнавання недоступне, спробуйте Hey Ray або натисніть мікрофон. Кнопка «Вийти» повністю вимикає асистента. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
