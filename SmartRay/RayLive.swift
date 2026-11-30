@@ -105,6 +105,16 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var pendingAudio = 0
     private var frameProvider: (() -> UIImage?)?
     private var generation = UUID()
+    private var usingGroq = false
+    private var allowGroqFallback = false
+    private var groqTask: Task<Void, Never>?
+    private let groqSpeaker = AVSpeechSynthesizer()
+    private var groqPCM = Data()
+    private var groqPreRoll = Data()
+    private var groqSilentBytes = 0
+    private var groqVoicedBytes = 0
+    private var groqBusy = false
+    @Published private(set) var serviceName = ""
 
     func startConversation(model: String, voice: String, frame: @escaping () -> UIImage?) async {
         guard !starting else { return }
@@ -114,7 +124,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     }
 
     func sendText(_ prompt: String) async {
-        guard isReady, let socket else { return }
+        guard isReady else { return }
+        if usingGroq { startGroqTurn(prompt: prompt); return }
+        guard let socket else { return }
         inputID = nil; outputID = nil; inputText = ""
         messages.append(RayChatMessage(user: true, text: prompt))
         lastActivity = Date()
@@ -129,7 +141,14 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         defer { if generation == startID || engine != nil { starting = false } }
         status = "Підключення…"
         heardWake = false
-        guard RayGemini.key()?.isEmpty == false else { status = "Збережіть Gemini API-ключ."; return }
+        let provider = UserDefaults.standard.string(forKey: "liveProvider") ?? "auto"
+        let hasGemini = RayGemini.key()?.isEmpty == false
+        let hasGroq = RayGroq.key()?.isEmpty == false
+        usingGroq = provider == "groq" || (provider == "auto" && !hasGemini && hasGroq)
+        allowGroqFallback = provider == "auto" && hasGroq && !preview
+        guard usingGroq ? hasGroq : hasGemini else {
+            status = usingGroq ? "Збережіть Groq API-ключ." : "Збережіть Gemini або Groq API-ключ."; return
+        }
         liveModel = model; self.voice = voice; useWake = wake; frameProvider = frame; previewOnly = preview
         if !preview {
             let granted = await AVAudioApplication.requestRecordPermission()
@@ -238,11 +257,13 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { shutdown(); status = "Bluetooth-мікрофон відключено."; return }
             if let local { speechRequest?.append(local) }; return
         }
-        guard active, ready, !previewOnly, Date() >= mutedUntil, pendingAudio < 8, let socket else { return }
+        guard active, ready, !previewOnly, Date() >= mutedUntil else { return }
         guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else {
             shutdown(); status = "Bluetooth-мікрофон відключено."; return
         }
         if voiced { lastActivity = Date() }
+        if usingGroq { acceptGroq(pcm, voiced: voiced); return }
+        guard pendingAudio < 8, let socket else { return }
         pendingAudio += 1
         Task {
             defer { pendingAudio -= 1 }
@@ -250,7 +271,10 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         }
     }
     private func open() async {
-        guard !active, let key = RayGemini.key() else { return }
+        guard !active else { return }
+        if usingGroq { openGroq(); return }
+        guard let key = RayGemini.key() else { return }
+        serviceName = "Gemini Live"
         ready = false; status = heardWake ? "Фразу розпізнано · підключення…" : "Підключення до Gemini…"; inputID = nil; outputID = nil; inputText = ""; lastActivity = Date(); active = true
         var url = URLComponents(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
         url.queryItems = [URLQueryItem(name: "key", value: key)]
@@ -283,6 +307,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         let message = apiError["message"] as? String ?? "Помилка Gemini Live"
                         let code = apiError["code"] as? Int ?? 0
                         let detail = RayGemini.apiFailure(code: code, message: message, model: self.liveModel).localizedDescription
+                        if self.switchToGroqIfNeeded(detail) { return }
                         self.shutdown()
                         self.status = detail
                         return
@@ -334,8 +359,10 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 } catch {
                     guard let self, self.socket === ws else { return }
                     let reason = ws.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? error.localizedDescription
+                    let detail = RayGemini.apiFailure(code: 0, message: reason, model: self.liveModel).localizedDescription
+                    if self.switchToGroqIfNeeded(detail) { return }
                     self.shutdown()
-                    self.status = RayGemini.apiFailure(code: 0, message: reason, model: self.liveModel).localizedDescription
+                    self.status = detail
                     return
                 }
             }
@@ -348,6 +375,105 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 1.0) {
                     try? await self.send(["realtimeInput": ["video": ["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]], ws)
                 }
+            }
+        }
+    }
+    private func switchToGroqIfNeeded(_ detail: String) -> Bool {
+        let text = detail.lowercased()
+        guard allowGroqFallback, text.contains("quota") || text.contains("квоту") || text.contains("resource_exhausted") || text.contains("429") || text.contains("overload") || text.contains("unavailable") else { return false }
+        socket?.cancel(with: .normalClosure, reason: nil); socket = nil
+        framesTask?.cancel(); framesTask = nil
+        receiveTask = nil
+        player?.stop(); player?.play()
+        usingGroq = true
+        allowGroqFallback = false
+        openGroq()
+        return true
+    }
+    private func openGroq() {
+        active = true; ready = true
+        serviceName = "SmartRay Live · Groq"
+        status = "Рей слухає · Groq"
+        inputID = nil; outputID = nil; inputText = ""
+        groqPCM.removeAll(); groqPreRoll.removeAll(); groqSilentBytes = 0; groqVoicedBytes = 0
+        if previewOnly {
+            startGroqTurn(prompt: nil, preview: true)
+        } else {
+            cue(ready: true)
+        }
+    }
+    private func acceptGroq(_ pcm: Data, voiced: Bool) {
+        guard !groqBusy else { return }
+        if groqPCM.isEmpty {
+            if !voiced {
+                groqPreRoll.append(pcm)
+                if groqPreRoll.count > 9600 { groqPreRoll = Data(groqPreRoll.suffix(9600)) }
+                return
+            }
+            groqPCM = groqPreRoll; groqPreRoll.removeAll()
+            groqSilentBytes = 0; groqVoicedBytes = 0
+        }
+        groqPCM.append(pcm)
+        if voiced { groqSilentBytes = 0; groqVoicedBytes += pcm.count }
+        else { groqSilentBytes += pcm.count }
+        if groqSilentBytes >= 25600 || groqPCM.count >= 640000 {
+            let data = groqPCM
+            let enoughSpeech = groqVoicedBytes >= 6400
+            groqPCM.removeAll(); groqSilentBytes = 0; groqVoicedBytes = 0
+            if enoughSpeech { startGroqTurn(pcm: data) }
+        }
+    }
+    private func startGroqTurn(prompt: String? = nil, pcm: Data? = nil, preview: Bool = false) {
+        guard !groqBusy else { return }
+        groqBusy = true
+        let id = generation
+        groqPCM.removeAll(); groqPreRoll.removeAll()
+        groqTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == id {
+                    self.groqBusy = false
+                    self.groqTask = nil
+                    if self.active { self.status = "Рей слухає · Groq" }
+                }
+            }
+            do {
+                var answer = "Привіт! Я Рей, твоя голосова помічниця."
+                if !preview {
+                    self.status = "Розпізнавання мовлення…"
+                    var question = prompt ?? ""
+                    if let pcm { question = try await RayGroq.transcribe(pcm) }
+                    try Task.checkCancellation()
+                    guard self.generation == id, !question.isEmpty else { return }
+                    let history = self.messages
+                    self.messages.append(RayChatMessage(user: true, text: question))
+                    let command = question.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0 != "рей" }.joined(separator: " ")
+                    if ["завершити розмову", "закінчити розмову", "заверши розмову"].contains(command) { self.endSession(); return }
+                    if ["зроби фото", "сфотографуй", "зроби знімок"].contains(command) { self.onPhotoCommand?(); answer = "Роблю фото." }
+                    else if ["почни запис відео", "запиши відео"].contains(command) { self.onVideoCommand?(); return }
+                    else {
+                        self.status = "Рей думає · Groq"
+                        let image = self.frameProvider?()
+                        answer = try await RayGroq.answer(prompt: question, image: image, history: history)
+                    }
+                    try Task.checkCancellation()
+                    guard self.generation == id else { return }
+                    self.messages.append(RayChatMessage(user: false, text: answer))
+                }
+                self.status = "Рей відповідає · Groq"
+                let utterance = AVSpeechUtterance(string: answer)
+                utterance.voice = AVSpeechSynthesisVoice(language: "uk-UA")
+                self.groqSpeaker.speak(utterance)
+                try await Task.sleep(for: .milliseconds(250))
+                while self.groqSpeaker.isSpeaking {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                if preview { self.shutdown() }
+            } catch is CancellationError {} catch {
+                guard self.generation == id else { return }
+                self.messages.append(RayChatMessage(user: false, text: error.localizedDescription))
+                self.status = error.localizedDescription
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }
@@ -366,6 +492,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if player?.isPlaying == false { player?.play() }
     }
     private func endSession() {
+        groqTask?.cancel(); groqTask = nil; groqBusy = false
+        groqSpeaker.stopSpeaking(at: .immediate)
+        groqPCM.removeAll(); groqPreRoll.removeAll()
         ready = false; active = false
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
@@ -375,6 +504,10 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     }
     func shutdown() {
         persistChat()
+        groqTask?.cancel(); groqTask = nil; groqBusy = false
+        groqSpeaker.stopSpeaking(at: .immediate)
+        groqPCM.removeAll(); groqPreRoll.removeAll()
+        serviceName = ""
         generation = UUID()
         starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil

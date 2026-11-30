@@ -641,12 +641,14 @@ final class GlassesModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
     func recognize(_ image: UIImage) async {
-        if aiProvider == "gemini" {
+        if aiProvider == "gemini" || aiProvider == "groq" {
             guard !analyzing else { return }
             analyzing = true
             defer { analyzing = false }
             do {
-                analysis = try await RayGemini.ask(model: geminiModel, prompt: "Опиши, що видно. Прочитай написи. Відповідай українською.", image: image)
+                let prompt = "Опиши, що видно. Прочитай написи. Відповідай українською."
+                if aiProvider == "groq" { analysis = try await RayGroq.answer(prompt: prompt, image: image) }
+                else { analysis = try await RayGemini.ask(model: geminiModel, prompt: prompt, image: image) }
                 remember(image, result: analysis)
                 if speakResults { speak(analysis) }
             } catch { message = error.localizedDescription }

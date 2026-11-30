@@ -77,6 +77,9 @@ struct Dashboard: View {
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
     @AppStorage("liveVoice") private var liveVoice = "Kore"
+    @AppStorage("liveProvider") private var liveProvider = "auto"
+    @State private var groqKey = ""
+    @State private var groqStatus = ""
     @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
@@ -148,6 +151,7 @@ struct Dashboard: View {
         }
         .onAppear {
             apiKey = RayGemini.key() ?? ""
+            groqKey = RayGroq.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
             model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
@@ -177,7 +181,7 @@ struct Dashboard: View {
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
             Button("Увімкнути") { liveConsent = true; startChat() }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Після активації голос передаватиметься Gemini. Кадри з увімкненої камери також можуть передаватися, якщо дозволено в параметрах. До активації розпізнавання ключової фрази відбувається локально.") }
+        } message: { Text("Після активації голос і дозволені кадри передаватимуться вибраному сервісу Gemini або Groq. У режимі Автоматично можливе перемикання між ними. До активації розпізнавання ключової фрази відбувається локально.") }
         .confirmationDialog("Очистити чат?", isPresented: $confirmClearChat, titleVisibility: .visible) {
             Button("Очистити", role: .destructive) { live.shutdown(); live.clearChat() }
             Button("Скасувати", role: .cancel) {}
@@ -469,7 +473,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label(model.aiProvider == "gemini" ? "Google Gemini" : "Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label(model.aiProvider == "gemini" ? "Google Gemini" : model.aiProvider == "groq" ? "Groq · Qwen" : "Локальний аналіз · Apple Vision", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -544,6 +548,7 @@ struct Dashboard: View {
                         }
                     }
                     Text("Рей").font(.title2.bold())
+                    if !live.serviceName.isEmpty { Text(live.serviceName).font(.caption).foregroundStyle(.secondary) }
                     Text(live.status).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if live.active || live.starting || live.armed {
                         primary("Завершити розмову", icon: "stop.circle") { chatStartTask?.cancel(); live.shutdown() }
@@ -692,6 +697,7 @@ struct Dashboard: View {
             Section("Асистент") {
                 Picker("Режим AI", selection: $model.aiProvider) {
                     Text("Google Gemini").tag("gemini")
+                    Text("Groq").tag("groq")
                     Text("Apple Vision").tag("vision")
                 }
                 if model.aiProvider == "gemini" {
@@ -734,7 +740,14 @@ struct Dashboard: View {
                 }
                 Text("Gemini озвучує результати вибраним голосом. Apple Vision — локальна альтернатива.").font(.footnote).foregroundStyle(.secondary)
             }
-            Section("Рей · Gemini Live") {
+            groqSettingsSection
+            Section("Рей · голосовий діалог") {
+                Picker("Сервіс", selection: $liveProvider) {
+                    Text("Автоматично").tag("auto")
+                    Text("Gemini Live").tag("gemini")
+                    Text("SmartRay Live · Groq").tag("groq")
+                }
+                Text("Groq: Whisper українською, GPT-OSS / Qwen, голос iOS. Кадр передається лише на репліку, якщо камера ввімкнена. Інтернет-пошук у Groq ще не підключено. Зміни діють для наступної сесії.").font(.footnote).foregroundStyle(.secondary)
                 Picker("Модель Live", selection: $liveModel) {
                     Text("Gemini 3.8 Live").tag("gemini-3.8-live")
                     Text("Gemini 3.8 Live · Extended Thinking").tag("gemini-3.8-live-extended-thinking")
@@ -756,6 +769,24 @@ struct Dashboard: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+    private var groqSettingsSection: some View {
+        Section("Groq") {
+            SecureField("Groq API-ключ", text: $groqKey)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().focused($keyboardFocused)
+            Button("Зберегти ключ Groq") {
+                keyboardFocused = false
+                groqStatus = RayGroq.store(groqKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Ключ збережено" : "Помилка Keychain"
+            }
+            Button("Перевірити Groq") {
+                Task {
+                    do { groqStatus = try await RayGroq.answer(prompt: "Відповідай лише: Підключено") }
+                    catch { groqStatus = error.localizedDescription }
+                }
+            }
+            if !groqStatus.isEmpty { Text(groqStatus).font(.footnote) }
+            Link("Створити API-ключ Groq", destination: URL(string: "https://console.groq.com/keys")!)
+        }
     }
     private var mediaSettings: some View {
         Form {
