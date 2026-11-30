@@ -40,7 +40,9 @@ final class GlassesModel: ObservableObject {
     @Published var captureProgress: Double?
     @Published var lastCaptureTime = ""
     @AppStorage("photoPreset") var photoPreset = "balanced"
+    private var sharedCamera: MWDATCamera.Camera?
     private var stillCamera: MWDATCamera.Camera?
+    private var photoNeedsStop = false
     private var stillID = UUID()
     private var stillResult: Result<Data, Error>?
     private let stillTokens = ListenerTokenBag()
@@ -220,6 +222,9 @@ final class GlassesModel: ObservableObject {
                         self.stillResult = .failure(RayGemini.failure("Окуляри відключено."))
                         self.cameraAuthorized = false
                         self.resetCamera()
+                        self.sharedCamera = nil
+                        self.stillCamera = nil
+                        self.photoNeedsStop = false
                         self.inputTask?.cancel(); self.inputTask = nil
                         self.inputs = nil; self.inputStatus = "Не підключено"
                         self.sessionTokens.clear()
@@ -272,6 +277,21 @@ final class GlassesModel: ObservableObject {
             }
         } else if recordingSince == nil { stopCamera() }
     }
+    private func cameraCapability(_ session: DeviceSession) throws -> MWDATCamera.Camera {
+        if let sharedCamera { return sharedCamera }
+        guard let value = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)) else {
+            throw RayGemini.failure("Камера недоступна.")
+        }
+        sharedCamera = value
+        return value
+    }
+    private func waitForPhotoStop() async throws {
+        for _ in 0..<50 {
+            if !photoNeedsStop { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw RayGemini.failure("Камера ще завершує фотозйомку. Перепідключіть окуляри.")
+    }
     func startCamera(askPermission: Bool = true) async {
         guard let wearables, let session, available, sessionState == .started, camera == nil, stillCamera == nil, !requestingCamera, !photoPending else { return }
         requestingCamera = true
@@ -286,10 +306,9 @@ final class GlassesModel: ObservableObject {
             }
             cameraAuthorized = true
             guard sessionID == id, sessionState == .started, camera == nil else { return }
-            let config = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)
-            guard let newCamera = try session.addCamera(config: config) else {
-                message = "Камера недоступна."; return
-            }
+            try await waitForPhotoStop()
+            guard sessionID == id, sessionState == .started else { return }
+            let newCamera = try cameraCapability(session)
             camera = newCamera
             let token = UUID(); cameraID = token
             let stream = newCamera.stream
@@ -432,9 +451,6 @@ final class GlassesModel: ObservableObject {
     private func resetCamera() {
         stopVideo()
         cameraID = UUID(); cameraTokens.clear()
-        if camera != nil, sessionState == .started {
-            do { try session?.removeCamera() } catch { message = error.localizedDescription }
-        }
         camera = nil; frame = nil; streamState = .stopped
     }
     func takePhoto() {
@@ -467,13 +483,12 @@ final class GlassesModel: ObservableObject {
         let token = UUID(); stillID = token; stillResult = nil
         let resumePreview = previewEnabled
         defer {
-            stillID = UUID(); stillTokens.clear()
-            if let stillCamera {
+            stillID = UUID()
+            if let stillCamera, sessionID == id && sessionState == .started {
                 stillCamera.photo.stop()
-                stillCamera.stop()
-                if sessionID == id && sessionState == .started {
-                    do { try session.removeCamera() } catch { message = error.localizedDescription }
-                }
+            } else {
+                photoNeedsStop = false
+                stillTokens.clear()
             }
             stillCamera = nil
             photoPending = false; captureProgress = nil; captureStatus = ""
@@ -493,7 +508,10 @@ final class GlassesModel: ObservableObject {
             }
         }
         guard camera == nil, available, sessionID == id, sessionState == .started else { throw RayGemini.failure("Не вдалося звільнити камеру.") }
-        guard let standalone = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)) else { throw RayGemini.failure("Режим фото недоступний.") }
+        try await waitForPhotoStop()
+        guard sessionID == id, sessionState == .started else { throw RayGemini.failure("Окуляри відключено.") }
+        stillTokens.clear()
+        let standalone = try cameraCapability(session)
         stillCamera = standalone
         let photo = standalone.photo
         photo.photoDataPublisher.listen { [weak self] capture in
@@ -520,7 +538,9 @@ final class GlassesModel: ObservableObject {
         }.store(in: stillTokens)
         photo.statePublisher.listen { [weak self] state in
             Task { @MainActor in
-                guard let self, self.stillID == token, self.stillResult == nil else { return }
+                guard let self, self.sessionID == id else { return }
+                if state == .stopped { self.photoNeedsStop = false }
+                guard self.stillID == token, self.stillResult == nil else { return }
                 if state == .started, shutterAt == nil {
                     shutterAt = Date()
                     self.captureStatus = "Отримання фото…"
@@ -533,6 +553,7 @@ final class GlassesModel: ObservableObject {
                 }
             }
         }.store(in: stillTokens)
+        photoNeedsStop = true
         photo.start()
         for _ in 0..<600 {
             guard sessionID == id, sessionState == .started else { throw RayGemini.failure("Окуляри відключено.") }
