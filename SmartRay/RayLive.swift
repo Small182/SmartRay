@@ -151,7 +151,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         try Task.checkCancellation()
     }
     private var pendingAudio = 0
-    private var frameProvider: (() -> UIImage?)?
+    private var frameProvider: (() async throws -> UIImage?)?
     private var generation = UUID()
     private var usingGroq = false
     private var allowGroqFallback = false
@@ -165,7 +165,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published private var groqBusy = false
     @Published private(set) var serviceName = ""
 
-    func startConversation(model: String, voice: String, frame: @escaping () -> UIImage?) async {
+    func startConversation(model: String, voice: String, frame: @escaping () async throws -> UIImage?) async {
         guard !starting else { return }
         if active && !previewOnly { return }
         if engine != nil { shutdown() }
@@ -183,7 +183,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         catch { status = error.localizedDescription }
     }
 
-    func enable(wake: Bool, model: String, voice: String, frame: @escaping () -> UIImage?, preview: Bool = false) async {
+    func enable(wake: Bool, model: String, voice: String, frame: @escaping () async throws -> UIImage?, preview: Bool = false) async {
         guard engine == nil, !starting, !Task.isCancelled else { return }
         starting = true
         let startID = UUID(); generation = startID
@@ -429,9 +429,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.socket === ws, !Task.isCancelled else { return }
                 if Date().timeIntervalSince(self.lastActivity) > 30 && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
-                if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 1.0) {
-                    try? await self.send(["realtimeInput": ["video": ["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]], ws)
-                }
+
             }
         }
     }
@@ -510,7 +508,16 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     else if ["почни запис відео", "запиши відео"].contains(command) { self.onVideoCommand?(); return }
                     else {
                         self.status = "Рей думає · Groq"
-                        let image = RayGroq.refersToImage(question) ? self.frameProvider?() : nil
+                        var image: UIImage?
+                        if RayGroq.refersToImage(question) {
+                            self.status = "Рей робить знімок…"
+                            guard let captured = try await self.frameProvider?() else {
+                                self.messages.append(RayChatMessage(user: false, text: "Камера в чаті вимкнена. Увімкни її, щоб я могла подивитися."))
+                                return
+                            }
+                            image = captured
+                            self.status = "Рей аналізує знімок…"
+                        }
                         answer = try await RayGroq.answer(prompt: question, image: image, history: history)
                     }
                     try Task.checkCancellation()

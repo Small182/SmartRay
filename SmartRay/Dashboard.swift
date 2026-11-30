@@ -95,7 +95,6 @@ struct Dashboard: View {
     @AppStorage("liveConsent") private var liveConsent = false
     @State private var confirmLive = false
     @State private var chatStartTask: Task<Void, Never>?
-    @State private var autoLiveCamera = false
     @AppStorage("startupTab") private var startupTab: RayTab = .home
     @State private var didApplyStartupTab = false
     @State private var tab: RayTab = .home
@@ -121,7 +120,6 @@ struct Dashboard: View {
     }
     var body: some View {
         dashboardDialogs
-            .onChange(of: live.active) { _, active in updateLiveCamera(active) }
     }
     private var dashboardTabs: some View {
         TabView(selection: $tab) {
@@ -164,7 +162,7 @@ struct Dashboard: View {
             tavilyKey = RayTavily.key() ?? ""
             groqKey = RayGroq.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
-            model.onBeforeRecording = { if live.active || live.armed { autoLiveCamera = false; live.shutdown() } }
+            model.onBeforeRecording = { if live.active || live.armed { live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
             live.onVideoCommand = { model.toggleVideo() }
             if screenshotMode == nil && !didApplyStartupTab {
@@ -241,39 +239,11 @@ struct Dashboard: View {
                     }
             }
         }
-        .onChange(of: liveVision) { _, enabled in
-            guard live.isConversation, connected else { return }
-            if enabled && model.streamState == .stopped {
-                autoLiveCamera = true
-                Task {
-                    await model.startCamera(askPermission: false)
-                    if (!live.active || !liveVision) && autoLiveCamera && !model.previewEnabled {
-                        model.stopCamera(); autoLiveCamera = false
-                    }
-                }
-            } else if !enabled && autoLiveCamera {
-                if model.recordingSince == nil && !model.previewEnabled { model.stopCamera() }
-                autoLiveCamera = false
-            }
-        }
         .onChange(of: model.captureButtons) { _, _ in model.updateCaptureButtons() }
         .fullScreenCover(isPresented: $fullScreenCamera) { cameraFullscreen }
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
         } message: { Text(model.message) }
-    }
-
-    private func updateLiveCamera(_ active: Bool) {
-            if active && live.isConversation && liveVision && connected && model.streamState == .stopped {
-                autoLiveCamera = true
-                Task {
-                    await model.startCamera(askPermission: false)
-                    if !live.active && autoLiveCamera { model.stopCamera(); autoLiveCamera = false }
-                }
-            } else if !active && autoLiveCamera {
-                if model.recordingSince == nil && !model.previewEnabled { model.stopCamera() }
-                autoLiveCamera = false
-            }
     }
 
     private var cameraFullscreen: some View {
@@ -539,7 +509,7 @@ struct Dashboard: View {
         guard !live.active && !live.starting else { return }
         chatStartTask?.cancel()
         chatStartTask = Task {
-            await live.startConversation(model: liveModel, voice: liveVoice, frame: { liveVision ? model.frame : nil })
+            await live.startConversation(model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() })
         }
     }
 
@@ -575,7 +545,7 @@ struct Dashboard: View {
                     Image(systemName: liveVision ? "video.fill" : "video.slash")
                         .foregroundStyle(liveVision ? rayBlue : Color.secondary)
                         .frame(width: 36, height: 40)
-                }.disabled(!connected).accessibilityLabel(liveVision ? "Вимкнути камеру в чаті" : "Увімкнути камеру в чаті")
+                }.accessibilityLabel(liveVision ? "Вимкнути камеру в чаті" : "Увімкнути камеру в чаті")
             }.padding(.horizontal, 16).padding(.vertical, 8)
                 .background(.regularMaterial)
             Divider()
@@ -819,9 +789,9 @@ struct Dashboard: View {
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
                 Button("Увімкнути очікування «Рей»") {
                     guard liveConsent else { tab = .chat; return }
-                    Task { await live.enable(wake: true, model: liveModel, voice: liveVoice, frame: { liveVision ? model.frame : nil }) }
+                    Task { await live.enable(wake: true, model: liveModel, voice: liveVoice, frame: { guard liveVision else { return nil }; return try await model.captureForChat() }) }
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
-                Toggle("Відеопотік під час голосового діалогу", isOn: $liveVision)
+                Toggle("Знімок за запитом у чаті", isOn: $liveVision)
                 Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
             }
         }

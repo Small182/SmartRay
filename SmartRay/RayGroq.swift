@@ -87,11 +87,11 @@ enum RayGroq {
     static func answer(prompt: String, image: UIImage? = nil, history: [RayChatMessage] = []) async throws -> String {
         let image = refersToImage(prompt) ? image : nil
         let search = RayContext.searchEnabled
-        if search && needsSearch(prompt) {
+        if search && (needsSearch(prompt) || image != nil) {
             var query = prompt
             if let image, refersToImage(prompt) {
                 let description = try await completion(prompt: "Опиши видимий об’єкт, назву, маркування та інші ознаки, потрібні для пошуку за запитом: " + prompt, image: image, history: [], search: false, forceSearch: false)
-                query += "\nОпис кадру (може бути неточним, перевір його): " + description
+                query += "\nОпис кадру (може бути неточним, перевір його за назвою, моделлю та видимими ознаками): " + description
             }
             // Tavily provides structured, attributable search results instead of raw browser traces.
             if RayTavily.key() != nil {
@@ -135,7 +135,7 @@ enum RayGroq {
         for item in history.suffix(8) {
             messages.append(["role": item.user ? "user" : "assistant", "content": String(item.text.prefix(2500))])
         }
-        if let image, let jpeg = image.jpegData(compressionQuality: 1.0) {
+        if let image, let jpeg = image.jpegData(compressionQuality: 0.82) {
             let parts: [[String: Any]] = [
                 ["type": "text", "text": prompt],
                 ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]]

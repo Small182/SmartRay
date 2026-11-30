@@ -529,6 +529,22 @@ final class GlassesModel: ObservableObject {
             await recognize(image)
         } catch { message = error.localizedDescription }
     }
+    // Chat capture is transient: no Photo Library or local gallery write.
+    func captureForChat() async throws -> UIImage {
+        if sessionState != .started {
+            if session == nil { connect() }
+            for _ in 0..<40 {
+                try Task.checkCancellation()
+                if sessionState == .started { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        guard sessionState == .started else { throw RayGemini.failure("Не вдалося підключити окуляри. Перевірте з’єднання.") }
+        let data = try await captureStill(forAnalysis: true)
+        defer { stillResult = nil }
+        guard let image = UIImage(data: data) else { throw RayGemini.failure("Не вдалося прочитати знімок.") }
+        return image
+    }
     private func captureStill(forAnalysis: Bool = false) async throws -> Data {
         guard let wearables, let session, sessionState == .started, !photoPending, !requestingCamera, recordingSince == nil else {
             throw RayGemini.failure("Камера зайнята або окуляри не підключені.")
@@ -548,6 +564,7 @@ final class GlassesModel: ObservableObject {
         let resumePreview = previewEnabled
         defer {
             stillID = UUID()
+            stillResult = nil
             if let stillCamera, sessionID == id && sessionState == .started {
                 stillCamera.photo.stop()
             } else {
