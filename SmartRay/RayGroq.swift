@@ -82,14 +82,18 @@ enum RayGroq {
     }
     static func refersToImage(_ prompt: String) -> Bool {
         let text = prompt.lowercased()
-        return ["що я бачу", "що переді мною", "на фото", "на зображенні", "на екрані", "цей предмет", "цього предмета", "цей товар", "цього товару", "цієї речі", "ця річ", "це за", "що це", "цей текст", "цю річ", "цю модель", "цей пристрій", "на етикетці", "прочитай", "подивись", "поглянь", "що написано", "що переді мною", "what is this", "what do you see", "look at"].contains { text.contains($0) }
+            .replacingOccurrences(of: #"[^\p{L}\p{N}]+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let phrases = ["що я бачу", "що ти бачиш", "ти бачиш", "бачиш щось", "бачиш мене", "бачиш це", "що видно", "що переді мною", "що перед нами", "що навколо", "що тут", "що це за", "що це", "на фото", "на зображенні", "на екрані", "на етикетці", "у мене в руках", "в моїх руках", "цей предмет", "цього предмета", "цей товар", "цього товару", "ця річ", "цієї речі", "цю річ", "цей текст", "цю модель", "цей пристрій", "цей напис", "цей знак", "що написано", "що зображено", "подивися", "подивись", "поглянь", "глянь", "роздивись", "роздивися", "оглянь", "прочитай", "розпізнай", "проаналізуй фото", "зроби аналіз", "what is this", "what do you see", "can you see", "look at", "read this", "what am i looking at"]
+        let padded = " " + text + " "
+        return phrases.contains { padded.contains(" " + $0 + " ") }
     }
     static func answer(prompt: String, image: UIImage? = nil, history: [RayChatMessage] = []) async throws -> String {
         let search = RayContext.searchEnabled
         if search && (needsSearch(prompt) || image != nil) {
             var query = prompt
             if let image {
-                let description = try await completion(prompt: "Опиши видимий об’єкт, назву, маркування та інші ознаки, потрібні для пошуку за запитом: " + prompt, image: image, history: [], search: false, forceSearch: false)
+                let description = try await completion(prompt: "Це щойно отриманий знімок з окулярів користувача. Аналізуй саме зображення. Опиши видимий об’єкт, назву, маркування та інші ознаки, потрібні для відповіді та пошуку за запитом: " + prompt, image: image, history: [], search: false, forceSearch: false)
                 query += "\nОпис кадру (може бути неточним, перевір його за назвою, моделлю та видимими ознаками): " + description
             }
             // Tavily provides structured, attributable search results instead of raw browser traces.
@@ -146,7 +150,7 @@ enum RayGroq {
         } else { messages.append(["role": "user", "content": prompt]) }
         var body: [String: Any] = ["model": image == nil ? textModel : visionModel, "messages": messages, "max_completion_tokens": search ? 4096 : 1536]
         if image == nil { body["reasoning_effort"] = "low"; body["include_reasoning"] = false }
-        else { body["include_reasoning"] = false }
+        else { body["reasoning_effort"] = "none"; body["include_reasoning"] = false }
         if search {
             body["tools"] = [["type": "browser_search"]]
             body["tool_choice"] = forceSearch ? "required" : "auto"

@@ -582,14 +582,21 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         var image: UIImage?
                         if RayGroq.refersToImage(question) {
                             self.status = "Рей робить знімок…"
-                            guard let captured = try await self.frameProvider?() else {
-                                self.messages.append(RayChatMessage(user: false, text: "Камера в чаті вимкнена. Увімкни її, щоб я могла подивитися."))
-                                return
+                            do {
+                                if let captured = try await self.frameProvider?() {
+                                    image = captured
+                                    self.status = "Рей аналізує знімок…"
+                                } else {
+                                    answer = "Камера в чаті вимкнена. Натисни значок камери, щоб я могла подивитися."
+                                }
+                            } catch is CancellationError { throw CancellationError() }
+                            catch {
+                                answer = "Не вдалося зробити знімок з окулярів. " + error.localizedDescription
                             }
-                            image = captured
-                            self.status = "Рей аналізує знімок…"
                         }
-                        answer = try await RayGroq.answer(prompt: question, image: image, history: history)
+                        if image != nil || !RayGroq.refersToImage(question) {
+                            answer = try await RayGroq.answer(prompt: question, image: image, history: history)
+                        }
                     }
                     try Task.checkCancellation()
                     guard self.generation == id else { return }

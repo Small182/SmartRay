@@ -541,11 +541,20 @@ struct Dashboard: View {
                         Image(systemName: "speaker.slash.fill").frame(width: 36, height: 40)
                     }.accessibilityLabel("Зупинити голос")
                 }
-                Button { liveVision.toggle() } label: {
-                    Image(systemName: liveVision ? "video.fill" : "video.slash")
-                        .foregroundStyle(liveVision ? rayBlue : Color.secondary)
-                        .frame(width: 36, height: 40)
-                }.accessibilityLabel(liveVision ? "Вимкнути камеру в чаті" : "Увімкнути камеру в чаті")
+                Button {
+                    liveVision = true
+                    let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
+                    question = ""
+                    Task { await live.sendText(prompt.isEmpty ? "Подивись, що я бачу." : "Подивись на знімок і відповідай: " + prompt) }
+                } label: {
+                    Image(systemName: "camera.viewfinder")
+                        .foregroundStyle(rayBlue)
+                        .frame(width: 44, height: 40)
+                }.disabled(!live.canSendText || model.photoPending || model.recordingSince != nil)
+                    .accessibilityLabel("Зробити знімок для аналізу")
+                    .contextMenu {
+                        Button(liveVision ? "Вимкнути автоматичний аналіз" : "Увімкнути автоматичний аналіз") { liveVision.toggle() }
+                    }
             }.padding(.horizontal, 16).padding(.vertical, 8)
                 .background(.regularMaterial)
             Divider()
@@ -564,14 +573,14 @@ struct Dashboard: View {
                                 if message.user { Spacer(minLength: 44) }
                                 VStack(alignment: .leading, spacing: 8) {
                                     if message.user {
-                                        Text(message.text).textSelection(.enabled)
+                                        Text(message.text).foregroundStyle(.white).textSelection(.enabled)
                                     } else {
                                         chatReply(message.text)
                                     }
                                 }
-                                .padding(message.user ? 12 : 2)
-                                .background(message.user ? Color(uiColor: .secondarySystemGroupedBackground) : Color.clear, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                if !message.user { Spacer(minLength: 16) }
+                                .padding(.horizontal, 14).padding(.vertical, 11)
+                                .background(message.user ? rayBlue : Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                if !message.user { Spacer(minLength: 44) }
                             }.id(message.id)
                             .contextMenu {
                                 Button("Видалити", systemImage: "trash", role: .destructive) { live.deleteMessage(message.id) }
