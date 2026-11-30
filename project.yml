@@ -18,13 +18,15 @@ targets:
         product: MWDATCore
       - package: MetaWearables
         product: MWDATCamera
+      - package: MetaWearables
+        product: MWDATInputs
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.small182.smartray
         INFOPLIST_FILE: SmartRay/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: 0.2.1
-        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: 0.3.0
+        CURRENT_PROJECT_VERSION: 4
         SWIFT_VERSION: 5.0
         TARGETED_DEVICE_FAMILY: 1
         CODE_SIGN_ENTITLEMENTS: SmartRay/SmartRay.entitlements

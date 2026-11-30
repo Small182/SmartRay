@@ -252,10 +252,11 @@ struct Dashboard: View {
                         primary("Вимкнути камеру", icon: "stop.fill") { model.stopCamera() }
                             .disabled(model.streamState == .stopping)
                     }
+                    if let start = model.recordingSince { Text(start, style: .timer).monospacedDigit().foregroundStyle(.red) }
                     HStack(spacing: 8) {
                         quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!streaming || model.photoPending)
                         quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!streaming || model.frame == nil || model.analyzing)
-                        quick("Асистент", icon: "sparkles") { tab = .assistant }
+                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
                     }
                 }.rayCard()
             }.padding(20)
@@ -400,6 +401,12 @@ struct Dashboard: View {
                     Text("English").tag("en-US")
                 }
                 Text("Apple Vision працює локально.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Камера") {
+                Toggle("Кнопка окулярів", isOn: $model.captureButtons)
+                Toggle("Звуки зйомки", isOn: $model.captureSounds)
+                LabeledContent("Події кнопки", value: model.inputStatus)
+                Text("Експериментальна функція Meta Inputs. Відеозапис поки без аудіо.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Зовнішній вигляд") {
                 Picker("Тема", selection: $appearance) {

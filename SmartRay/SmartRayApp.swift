@@ -1,6 +1,8 @@
 import SwiftUI
 import MWDATCore
 import MWDATCamera
+import MWDATInputs
+import AudioToolbox
 import UIKit
 import Photos
 import Vision
@@ -17,6 +19,14 @@ struct SmartRayApp: App {
 final class GlassesModel: ObservableObject {
     @AppStorage("aiProvider") var aiProvider = "gemini"
     @AppStorage("geminiModel") var geminiModel = "gemini-2.5-flash"
+    @AppStorage("captureButtons") var captureButtons = true
+    @AppStorage("captureSounds") var captureSounds = true
+    @Published var inputStatus = "Не підключено"
+    @Published var recordingSince: Date?
+    @Published var finishingVideo = false
+    private var inputs: Inputs?
+    private var inputTask: Task<Void, Never>?
+    private let recorder = RayVideoRecorder()
     @Published var registered = false
     @Published var available = false
     @Published var sessionState: DeviceSessionState = .idle
@@ -145,8 +155,11 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.sessionID == id else { return }
                     self.sessionState = state
+                    if state == .started { self.attachInputs(newSession) }
                     if state == .stopped {
                         self.resetCamera()
+                        self.inputTask?.cancel(); self.inputTask = nil
+                        self.inputs = nil; self.inputStatus = "Не підключено"
                         self.sessionTokens.clear()
                         self.session = nil
                     }
@@ -195,6 +208,7 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.cameraID == token else { return }
                     self.frame = image
+                    if self.recordingSince != nil { self.recorder.append(image) }
                 }
             }.store(in: cameraTokens)
             stream.statePublisher.listen { [weak self] state in
@@ -223,12 +237,62 @@ final class GlassesModel: ObservableObject {
             stream.start()
         } catch { message = error.localizedDescription }
     }
+    private func attachInputs(_ session: DeviceSession) {
+        guard inputs == nil else { return }
+        do {
+            guard let attached = try session.addInputs(configuration: InputsConfiguration(sources: [.captureButton], consumeBack: false)) else {
+                inputStatus = "Недоступно"; return
+            }
+            inputs = attached
+            inputStatus = "Очікування кнопки"
+            inputTask = Task { [weak self] in
+                for await event in attached.events {
+                    guard let self, !Task.isCancelled else { return }
+                    if case let .capture(press, source, _) = event, source == .captureButton {
+                        self.inputStatus = String(describing: press)
+                        guard self.captureButtons else { continue }
+                        if press == .shortPress {
+                            if self.recordingSince != nil { self.stopVideo() } else { self.takePhoto() }
+                        } else if String(describing: press).lowercased().contains("long"), self.recordingSince == nil { self.startVideo() }
+                    }
+                }
+                if !Task.isCancelled { self?.inputStatus = "Потік подій завершено" }
+            }
+        } catch { inputStatus = error.localizedDescription }
+    }
+    func startVideo() {
+        guard streamState == .streaming, recordingSince == nil, !finishingVideo, frame != nil else { return }
+        recorder.begin()
+        recordingSince = Date()
+        if captureSounds { AudioServicesPlaySystemSound(1117) }
+    }
+    func stopVideo() {
+        guard recordingSince != nil else { return }
+        recordingSince = nil; finishingVideo = true
+        if captureSounds { AudioServicesPlaySystemSound(1118) }
+        Task {
+            defer { finishingVideo = false }
+            do {
+                let url = try await recorder.finish()
+                let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                guard status == .authorized || status == .limited else {
+                    message = "Відео збережено локально: " + url.lastPathComponent; return
+                }
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
+                }
+                try? FileManager.default.removeItem(at: url)
+                message = "Відео збережено у Фото."
+            } catch { message = error.localizedDescription }
+        }
+    }
     func stopCamera() {
         guard let camera else { return }
         streamState = .stopping
         camera.stop()
     }
     private func resetCamera() {
+        stopVideo()
         cameraID = UUID(); cameraTokens.clear()
         camera = nil; frame = nil; photoPending = false; streamState = .stopped
     }
@@ -236,6 +300,7 @@ final class GlassesModel: ObservableObject {
         guard let camera, streamState == .streaming, !photoPending else { return }
         photoPending = camera.stream.capturePhoto(format: .jpeg)
         if !photoPending { message = "Не вдалося розпочати зйомку."; return }
+        if captureSounds { AudioServicesPlaySystemSound(1108) }
         let id = UUID(); photoID = id
         Task {
             try? await Task.sleep(for: .seconds(15))
