@@ -406,6 +406,7 @@ struct Dashboard: View {
                         if let progress = model.captureProgress {
                             ProgressView(value: progress) {
                                 HStack { Text(model.captureStatus); Spacer(); Text(progress.formatted(.percent.precision(.fractionLength(0)))) }
+                                if !model.captureTransferDetails.isEmpty { Text(model.captureTransferDetails).font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                             }.font(.caption)
                         } else { ProgressView(model.captureStatus).font(.caption) }
                     }

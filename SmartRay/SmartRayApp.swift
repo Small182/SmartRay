@@ -38,6 +38,7 @@ final class GlassesModel: ObservableObject {
     @Published var lastPhotoSize = ""
     @Published var captureStatus = ""
     @Published var captureProgress: Double?
+    @Published var captureTransferDetails = ""
     @Published var lastCaptureTime = ""
     @Published var lastTransferSpeed = "—"
     @AppStorage("photoPreset") var photoPreset = "balanced"
@@ -489,13 +490,14 @@ final class GlassesModel: ObservableObject {
             throw RayGemini.failure("Камера зайнята або окуляри не підключені.")
         }
         photoPending = true
-        captureStatus = "Підготовка камери…"; captureProgress = nil
+        captureStatus = "Підготовка камери…"; captureProgress = nil; captureTransferDetails = ""
         let requestedAt = Date()
         var shutterAt: Date?
         var firstTransferAt: Date?
         var firstTransferBytes: Double = 0
         var lastTransferAt: Date?
         var lastTransferBytes: Double = 0
+        var expectedTransferBytes: Double = 0
         let preset = forAnalysis ? "balanced" : photoPreset
         let id = sessionID
         let token = UUID(); stillID = token; stillResult = nil
@@ -509,7 +511,7 @@ final class GlassesModel: ObservableObject {
                 stillTokens.clear()
             }
             stillCamera = nil
-            photoPending = false; captureProgress = nil; captureStatus = ""
+            photoPending = false; captureProgress = nil; captureStatus = ""; captureTransferDetails = ""
             if resumePreview && previewEnabled && sessionID == id && sessionState == .started {
                 Task { try? await Task.sleep(for: .milliseconds(350)); if previewEnabled { await startCamera(askPermission: false) } }
             }
@@ -551,9 +553,19 @@ final class GlassesModel: ObservableObject {
             Task { @MainActor in
                 guard let self, self.stillID == token, self.stillResult == nil else { return }
                 self.captureStatus = "Передавання фото…"
-                if firstTransferAt == nil { firstTransferAt = Date(); firstTransferBytes = received }
-                lastTransferAt = Date(); lastTransferBytes = received
-                if total > 0 { self.captureProgress = min(1, max(0, received / total)) }
+                let now = Date()
+                if total > 0 { expectedTransferBytes = total }
+                if received > lastTransferBytes {
+                    if firstTransferAt == nil { firstTransferAt = now; firstTransferBytes = received }
+                    lastTransferAt = now; lastTransferBytes = received
+                }
+                let seconds = firstTransferAt.map { now.timeIntervalSince($0) } ?? 0
+                let size = expectedTransferBytes > 0
+                    ? String(format: "%.2f / %.2f МБ", received / 1_000_000, expectedTransferBytes / 1_000_000)
+                    : String(format: "%.2f МБ", received / 1_000_000)
+                let speed = seconds > 0.2 ? String(format: " · %.2f МБ/с", max(0, received - firstTransferBytes) / seconds / 1_000_000) : ""
+                self.captureTransferDetails = size + speed
+                if expectedTransferBytes > 0 { self.captureProgress = min(1, max(0, received / expectedTransferBytes)) }
             }
         }.store(in: stillTokens)
         photo.statePublisher.listen { [weak self] state in
@@ -575,7 +587,9 @@ final class GlassesModel: ObservableObject {
         }.store(in: stillTokens)
         photoNeedsStop = true
         photo.start()
-        for _ in 0..<600 {
+        let waitStarted = Date()
+        while true {
+            try Task.checkCancellation()
             guard sessionID == id, sessionState == .started else { throw RayGemini.failure("Окуляри відключено.") }
             if let result = stillResult {
                 let data = try result.get()
@@ -590,9 +604,18 @@ final class GlassesModel: ObservableObject {
                 } else { lastTransferSpeed = "Недостатньо даних" }
                 return data
             }
+            let now = Date()
+            if let last = lastTransferAt {
+                if now.timeIntervalSince(last) >= 30 {
+                    lastTransferSpeed = "Передавання зупинилось"
+                    throw RayGemini.failure(String(format: "Передавання фото зупинилося на 30 с. Отримано %.2f МБ із %.2f МБ.", lastTransferBytes / 1_000_000, expectedTransferBytes / 1_000_000))
+                }
+            } else if now.timeIntervalSince(shutterAt ?? waitStarted) >= 60 {
+                lastTransferSpeed = "Дані не надійшли"
+                throw RayGemini.failure("Фото не почало передаватися протягом 60 с. Перевірте підключення окулярів.")
+            }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw RayGemini.failure("Повнорозмірне фото не надійшло. Перевірте підтримку Camera Capture у Meta SDK.")
     }
     private func savePhoto(_ data: Data) async {
         do {
