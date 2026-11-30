@@ -2,6 +2,7 @@ import AVFoundation
 import Speech
 import NaturalLanguage
 import SwiftUI
+import UIKit
 import AudioToolbox
 
 struct RayChatMessage: Identifiable, Equatable, Codable {
@@ -264,6 +265,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
 
     private var recognitionGeneration = 0
     private var wakeTask: Task<Void, Never>?
+    private var lastWakeAttempt = Date.distantPast
     private var idleTask: Task<Void, Never>?
     private static func matchesWake(_ phrase: String) -> Bool {
         let words = phrase.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
@@ -347,7 +349,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, self.active else { return }
-                if self.armed && !self.localBusy && Date().timeIntervalSince(self.lastActivity) > 90 { self.endSession(); return }
+                if self.armed && !self.localBusy && Date().timeIntervalSince(self.lastActivity) > 30 { self.endSession(); return }
             }
         }
         status = "Рей слухає · локально"
@@ -380,12 +382,15 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         localPCM.append(pcm)
         if voiced { localSilentBytes = 0; localVoicedBytes += pcm.count }
         else { localSilentBytes += pcm.count }
-        if localSilentBytes >= 25600 || localPCM.count >= 640000 {
+        let waiting = armed && !active
+        if localSilentBytes >= (waiting ? 16000 : 25600) || localPCM.count >= (waiting ? 128000 : 640000) {
             let data = localPCM
             let enoughSpeech = localVoicedBytes >= 6400
             localPCM.removeAll(); localSilentBytes = 0; localVoicedBytes = 0
             if enoughSpeech {
                 if armed && !active {
+                    guard Date().timeIntervalSince(lastWakeAttempt) >= 1.5 else { return }
+                    lastWakeAttempt = Date()
                     let id = generation
                     localBusy = true
                     wakeTask = Task { [weak self] in
@@ -393,7 +398,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         defer {
                             if self.generation == id { self.wakeTask = nil; if !self.active { self.localBusy = false } }
                         }
-                        if let phrase = try? await RayLocalAI.shared.transcribe(data),
+                        if let phrase = try? await RayLocalAI.shared.transcribe(data, wake: true),
                            !Task.isCancelled, self.generation == id, self.armed, !self.active,
                            Self.matchesWake(phrase) {
                             self.localBusy = false
@@ -411,10 +416,18 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         localPCM.removeAll(); localPreRoll.removeAll()
         localTask = Task { [weak self] in
             guard let self else { return }
+            let backgroundID = UIApplication.shared.beginBackgroundTask(withName: "SmartRay voice turn") { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.generation == id else { return }
+                    self.localTask?.cancel()
+                }
+            }
+            defer { if backgroundID != .invalid { UIApplication.shared.endBackgroundTask(backgroundID) } }
             defer {
                 if self.generation == id {
                     self.localBusy = false
                     self.localTask = nil
+                    self.lastActivity = Date()
                     if self.active { self.status = "Рей слухає · локально" }
                 }
             }
@@ -580,6 +593,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         resetSpeechPlayback()
         localPlaybackID = nil
         localPCM.removeAll(); localPreRoll.removeAll()
+        localSilentBytes = 0; localVoicedBytes = 0
         pendingWakeText = nil
         ready = false; active = false
         idleTask?.cancel(); idleTask = nil

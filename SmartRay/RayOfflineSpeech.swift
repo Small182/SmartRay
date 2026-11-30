@@ -70,12 +70,15 @@ actor RaySupertonic {
     }
     func download() async throws {
         let directory = Self.assets.directory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var url = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try url.setResourceValues(values)
         _ = try await ModelAssets.download(to: directory)
+        if let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) {
+            for case let file as URL in files { try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path) }
+        }
     }
     func audio(_ text: String) async throws -> Data {
         guard Self.assets.isComplete else { throw RayError.failure("Завантажте модель Supertonic у параметрах.") }

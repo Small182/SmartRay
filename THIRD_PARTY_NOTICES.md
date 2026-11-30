@@ -16,3 +16,8 @@ This list documents intended integrations, not a claim that upstream source has 
 
 ## Local AI
 - On-device MLX architecture adapted from OpenVision (MIT), https://github.com/rayl15/OpenVision/tree/b1e2350d0b37b7ca273f6e3c505dec254bd78370. MLX / mlx-swift-lm (MIT), Hugging Face Swift (Apache-2.0), WhisperKit (MIT). Model weights are downloaded separately on the device; model-specific licenses apply. Qwen2.5-3B-Instruct has its own Qwen Research license; SmolVLM2 has Apache-2.0. Review model cards before redistribution. No cloud LLM APIs are used.
+
+## CPU multimodal runtime (0.4.1)
+- llama.cpp b11960 (MIT), official Apple XCFramework verified against release SHA-256: https://github.com/ggml-org/llama.cpp/releases/tag/b11960 .
+- Qwen3-VL-2B-Instruct GGUF (Apache-2.0), official Qwen release, weights downloaded separately and SHA-256 checked: https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF .
+- WhisperKit runs without Metal compute units. The earlier MLX dependency is no longer compiled in this experimental build.

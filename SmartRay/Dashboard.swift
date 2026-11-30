@@ -172,6 +172,7 @@ struct Dashboard: View {
             if screenshotMode == nil && !didApplyStartupTab {
                 didApplyStartupTab = true
                 tab = startupTab
+                if liveWake && liveConsent && localAI.ready { startChat(waitForWake: true) }
             }
             #if DEBUG
             if let state = screenshotMode {
@@ -464,7 +465,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("Локальний AI · MLX", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("Локальний AI · CPU", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -755,20 +756,20 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Чат", value: "Qwen 2.5 3B")
-                LabeledContent("Камера", value: "SmolVLM2 2.2B")
-                LabeledContent("Розпізнавання", value: "Whisper Base")
+                LabeledContent("Чат", value: "Qwen3-VL 2B · CPU")
+                LabeledContent("Камера", value: "Qwen3-VL 2B")
+                LabeledContent("Розпізнавання", value: "Whisper Tiny / Base")
                 LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
                 if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
-                Button(localAI.ready ? "Перевірити моделі" : "Завантажити локальні моделі (~5 ГБ)") {
+                Button(localAI.ready ? "Перевірити моделі" : "Завантажити локальні моделі (~2 ГБ)") {
                     Task { await localAI.prepare() }
                 }.disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 if localAI.ready {
                     Button("Видалити моделі", role: .destructive) { confirmRemoveModels = true }
                         .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
                 }
-                Text("Одноразове завантаження через Wi-Fi. Після цього чат, розпізнавання голосу та фото не потребують API. Для MLX-аналізу SmartRay має бути на екрані. Пошук обробляється локальним AI.").font(.footnote).foregroundStyle(.secondary)
+                Text("Одноразове завантаження через Wi-Fi. Після цього чат, розпізнавання голосу та фото не потребують API. CPU-режим розрахований на роботу із заблокованим екраном. Пошук обробляється локальним AI.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Озвучувати результати", isOn: $model.speakResults)
                 Picker("Мова озвучення", selection: $model.voiceLanguage) {
                     Text("Українська").tag("uk-UA")
@@ -785,7 +786,7 @@ struct Dashboard: View {
                     startChat(waitForWake: true)
                 }.disabled(!liveWake || live.active || live.armed || live.starting || model.recordingSince != nil || model.finishingVideo)
                 Toggle("Знімок за запитом у чаті", isOn: $liveVision)
-                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка «Вийти» повністю вимикає асистента. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
+                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка «Вийти» повністю вимикає асистента. Через 30 секунд тиші Рей повертається до очікування. У режимі очікування Whisper Tiny запускається лише після виявлення мовлення, якщо локальне розпізнавання iOS недоступне. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)

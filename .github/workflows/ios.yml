@@ -15,8 +15,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.4.app/Contents/Developer
-      - name: Prepare Metal toolchain
-        run: xcodebuild -downloadComponent MetalToolchain
+      - name: Prepare CPU inference library
+        run: bash scripts/prepare-llama.sh
       - name: Prepare Supertonic
         run: bash scripts/prepare-supertonic.sh
       - name: Generate project
