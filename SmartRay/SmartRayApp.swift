@@ -276,7 +276,7 @@ final class GlassesModel: ObservableObject {
     func updateCaptureButtons() {
         if !captureButtons {
             inputTask?.cancel(); inputTask = nil
-            if inputs != nil { session?.removeInputs() }
+            if inputs != nil { try? session?.removeInputs() }
             inputs = nil; inputStatus = "Вимкнено"
         } else if let session, sessionState == .started { attachInputs(session) }
     }
