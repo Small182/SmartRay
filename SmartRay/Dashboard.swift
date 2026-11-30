@@ -404,7 +404,9 @@ struct Dashboard: View {
                     } else {
                         Label("Доступ до камери надано", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.secondary)
                     }
-                    Toggle("Постійна трансляція", isOn: Binding(get: { model.previewEnabled }, set: { model.setPreview($0) }))
+                    primary(model.previewEnabled ? "Призупинити трансляцію" : "Почати трансляцію", icon: model.previewEnabled ? "pause.fill" : "play.fill") {
+                        model.setPreview(!model.previewEnabled)
+                    }
                         .disabled(!connected || model.requestingCamera || model.photoPending || model.recordingSince != nil)
                     if model.photoPending {
                         if let progress = model.captureProgress {
