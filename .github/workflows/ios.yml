@@ -33,7 +33,7 @@ jobs:
           from pathlib import Path
           p = Path("Payload/SmartRay.app/Info.plist")
           with p.open("rb") as f: d = plistlib.load(f)
-          d["UIBackgroundModes"] = ["processing", "external-accessory"]
+          d["UIBackgroundModes"] = ["processing", "external-accessory", "audio"]
           d["UISupportedExternalAccessoryProtocols"] = ["com.meta.ar.wearable"]
           d.pop("NSLocalNetworkUsageDescription", None)
           d.pop("NSBonjourServices", None)

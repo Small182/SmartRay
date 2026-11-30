@@ -37,6 +37,12 @@ private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
 
 struct Dashboard: View {
     @StateObject private var model = GlassesModel()
+    @StateObject private var live = RayLive()
+    @AppStorage("liveVoice") private var liveVoice = "Kore"
+    @AppStorage("liveModel") private var liveModel = "gemini-3.8-live"
+    @AppStorage("liveWake") private var liveWake = true
+    @AppStorage("liveVision") private var liveVision = true
+    @State private var confirmLive = false
     @State private var tab: RayTab = .home
     @State private var showPermission = false
     @State private var showPicker = false
@@ -87,6 +93,12 @@ struct Dashboard: View {
             }
             #endif
         }
+        .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
+            Button("Увімкнути") { Task {
+                await live.enable(wake: liveWake, model: liveModel, voice: liveVoice, frame: { liveVision ? model.frame : nil })
+            } }
+            Button("Скасувати", role: .cancel) {}
+        } message: { Text("Після активації голос передаватиметься Gemini. Кадри з увімкненої камери також можуть передаватися, якщо дозволено в параметрах. До активації розпізнавання ключової фрази відбувається локально.") }
         .confirmationDialog("Доступ до камери може відкрити Meta AI", isPresented: $showPermission, titleVisibility: .visible) {
             Button("Продовжити") { Task { await model.startCamera() } }
             Button("Скасувати", role: .cancel) {}
@@ -124,6 +136,7 @@ struct Dashboard: View {
                     }
             }
         }
+        .onChange(of: model.recordingSince) { _, start in if start != nil && (live.active || live.armed) { live.shutdown() } }
         .fullScreenCover(isPresented: $fullScreenCamera) { cameraFullscreen }
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
@@ -256,7 +269,7 @@ struct Dashboard: View {
                     HStack(spacing: 8) {
                         quick("Фото", icon: "camera") { model.takePhoto() }.disabled(!streaming || model.photoPending)
                         quick("Аналіз", icon: "viewfinder") { analyzeFrame() }.disabled(!streaming || model.frame == nil || model.analyzing)
-                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
+                        quick(model.recordingSince == nil ? "Відео" : "Стоп", icon: model.recordingSince == nil ? "record.circle" : "stop.circle") { if model.recordingSince == nil { live.shutdown(); model.startVideo() } else { model.stopVideo() } }.disabled(!streaming || model.finishingVideo)
                     }
                 }.rayCard()
             }.padding(20)
@@ -305,7 +318,15 @@ struct Dashboard: View {
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Голосовий діалог").font(.headline)
-                    Label("Поки доступне озвучення відповідей. Голосові запитання та Siri ще не підключені.", systemImage: "mic.slash").font(.subheadline).foregroundStyle(.secondary)
+                    Label(live.status, systemImage: live.active ? "waveform" : "mic").font(.subheadline).foregroundStyle(.secondary)
+                    if live.active || live.armed {
+                        primary("Вимкнути Рей", icon: "stop.circle") { live.shutdown() }
+                    } else {
+                        primary("Увімкнути Рей", icon: "mic") { confirmLive = true }
+                            .disabled(model.recordingSince != nil || model.finishingVideo)
+                    }
+                    if !live.transcript.isEmpty { Text(live.transcript).textSelection(.enabled) }
+                    Text("Увімкніть камеру на головній для візуального діалогу.").font(.footnote).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
                 if model.history.contains(where: { !$0.result.isEmpty }) {
                     VStack(alignment: .leading, spacing: 12) {
@@ -401,6 +422,18 @@ struct Dashboard: View {
                     Text("English").tag("en-US")
                 }
                 Text("Apple Vision працює локально.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Рей · Gemini Live") {
+                TextField("Модель Live", text: $liveModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Picker("Голос", selection: $liveVoice) {
+                    ForEach(RayLive.voices, id: \.self) { Text($0).tag($0) }
+                }
+                Button("Прослухати голос", systemImage: "speaker.wave.2") {
+                    Task { await live.enable(wake: false, model: liveModel, voice: liveVoice, frame: { nil }, preview: true) }
+                }.disabled(live.active || live.armed || model.recordingSince != nil || model.finishingVideo)
+                Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
+                Toggle("Дозволити аналіз камери у діалозі", isOn: $liveVision)
+                Text("Фонова робота та українська фраза активації експериментальні. Потрібен Bluetooth-мікрофон та локальне розпізнавання iOS. Голос змінюється у наступній сесії.").font(.footnote).foregroundStyle(.secondary)
             }
             Section("Камера") {
                 Toggle("Кнопка окулярів", isOn: $model.captureButtons)
