@@ -185,7 +185,12 @@ final class GlassesModel: ObservableObject {
     }
     func monitorDevices() async {
         guard let selector else { return }
-        for await id in selector.activeDeviceStream() { available = id != nil }
+        for await id in selector.activeDeviceStream() {
+            available = id != nil
+            if id == nil, sessionState == .started {
+                disconnect()
+            }
+        }
     }
     func register() async {
         if !sdkReady { configureSDK() }
@@ -200,7 +205,7 @@ final class GlassesModel: ObservableObject {
         catch { message = error.localizedDescription }
     }
     func connect() {
-        guard let wearables, let selector, registered, session == nil else { return }
+        guard let wearables, let selector, registered, available, session == nil else { return }
         let id = UUID(); sessionID = id
         do {
             let newSession = try wearables.createSession(deviceSelector: selector)
@@ -226,6 +231,9 @@ final class GlassesModel: ObservableObject {
                 Task { @MainActor in
                     guard let self, self.sessionID == id else { return }
                     self.message = error.localizedDescription
+                    if error.localizedDescription.lowercased().contains("device is not connected") {
+                        self.disconnect()
+                    }
                 }
             }.store(in: sessionTokens)
             sessionState = .starting
@@ -265,7 +273,7 @@ final class GlassesModel: ObservableObject {
         } else if recordingSince == nil { stopCamera() }
     }
     func startCamera(askPermission: Bool = true) async {
-        guard let wearables, let session, sessionState == .started, camera == nil, stillCamera == nil, !requestingCamera, !photoPending else { return }
+        guard let wearables, let session, available, sessionState == .started, camera == nil, stillCamera == nil, !requestingCamera, !photoPending else { return }
         requestingCamera = true
         defer { requestingCamera = false }
         let id = sessionID
@@ -419,11 +427,14 @@ final class GlassesModel: ObservableObject {
     func stopCamera() {
         guard let camera else { return }
         streamState = .stopping
-        camera.stop()
+        camera.stream.stop()
     }
     private func resetCamera() {
         stopVideo()
         cameraID = UUID(); cameraTokens.clear()
+        if camera != nil, sessionState == .started {
+            do { try session?.removeCamera() } catch { message = error.localizedDescription }
+        }
         camera = nil; frame = nil; streamState = .stopped
     }
     func takePhoto() {
@@ -457,7 +468,14 @@ final class GlassesModel: ObservableObject {
         let resumePreview = previewEnabled
         defer {
             stillID = UUID(); stillTokens.clear()
-            stillCamera?.photo.stop(); stillCamera?.stop(); stillCamera = nil
+            if let stillCamera {
+                stillCamera.photo.stop()
+                stillCamera.stop()
+                if sessionID == id && sessionState == .started {
+                    do { try session.removeCamera() } catch { message = error.localizedDescription }
+                }
+            }
+            stillCamera = nil
             photoPending = false; captureProgress = nil; captureStatus = ""
             if resumePreview && previewEnabled && sessionID == id && sessionState == .started {
                 Task { try? await Task.sleep(for: .milliseconds(350)); if previewEnabled { await startCamera(askPermission: false) } }
@@ -474,7 +492,7 @@ final class GlassesModel: ObservableObject {
                 try await Task.sleep(for: .milliseconds(100))
             }
         }
-        guard camera == nil, sessionID == id, sessionState == .started else { throw RayGemini.failure("Не вдалося звільнити камеру.") }
+        guard camera == nil, available, sessionID == id, sessionState == .started else { throw RayGemini.failure("Не вдалося звільнити камеру.") }
         guard let standalone = try session.addCamera(config: StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: 15)) else { throw RayGemini.failure("Режим фото недоступний.") }
         stillCamera = standalone
         let photo = standalone.photo
