@@ -550,6 +550,16 @@ struct Dashboard: View {
                     Text("Рей").font(.title2.bold())
                     if !live.serviceName.isEmpty { Text(live.serviceName).font(.caption).foregroundStyle(.secondary) }
                     Text(live.status).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if live.speaking {
+                        HStack(spacing: 16) {
+                            Button { live.toggleSpeechPause() } label: {
+                                Label(live.speechPaused ? "Продовжити" : "Пауза", systemImage: live.speechPaused ? "play.fill" : "pause.fill")
+                            }
+                            Button { live.stopSpeech() } label: {
+                                Label("Зупинити голос", systemImage: "stop.fill")
+                            }
+                        }.buttonStyle(.bordered)
+                    }
                     if live.active || live.starting || live.armed {
                         primary("Завершити розмову", icon: "stop.circle") { chatStartTask?.cancel(); live.shutdown() }
                     } else {
