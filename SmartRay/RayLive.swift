@@ -6,6 +6,8 @@ import AudioToolbox
 @MainActor final class RayLive: ObservableObject {
     static let voices = ["Zephyr","Puck","Charon","Kore","Fenrir","Leda","Orus","Aoede","Callirrhoe","Autonoe","Enceladus","Iapetus","Umbriel","Algieba","Despina","Erinome","Algenib","Rasalgethi","Laomedeia","Achernar","Alnilam","Schedar","Gacrux","Pulcherrima","Achird","Zubenelgenubi","Vindemiatrix","Sadachbia","Sadaltager","Sulafat"]
     @Published var active = false
+    @Published private(set) var starting = false
+    var isReady: Bool { active && ready && !previewOnly }
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
@@ -31,17 +33,39 @@ import AudioToolbox
     private var frameProvider: (() -> UIImage?)?
     private var generation = UUID()
 
+    func startConversation(model: String, voice: String, frame: @escaping () -> UIImage?) async {
+        guard !starting else { return }
+        if active && !previewOnly { return }
+        if engine != nil { shutdown() }
+        await enable(wake: false, model: model, voice: voice, frame: frame)
+    }
+
+    func sendText(_ prompt: String) async {
+        guard isReady, let socket else { return }
+        transcript += "\n\nВи: " + prompt + "\nРей: "
+        lastActivity = Date()
+        do { try await send(["realtimeInput": ["text": prompt]], socket) }
+        catch { status = error.localizedDescription }
+    }
+
     func enable(wake: Bool, model: String, voice: String, frame: @escaping () -> UIImage?, preview: Bool = false) async {
-        guard engine == nil else { return }
+        guard engine == nil, !starting, !Task.isCancelled else { return }
+        starting = true
+        let startID = UUID(); generation = startID
+        defer { if generation == startID || engine != nil { starting = false } }
+        status = "Підключення…"
         guard RayGemini.key()?.isEmpty == false else { status = "Збережіть Gemini API-ключ."; return }
         liveModel = model; self.voice = voice; useWake = wake; frameProvider = frame; previewOnly = preview
         if !preview {
-            guard await AVAudioApplication.requestRecordPermission() else { status = "Немає дозволу на мікрофон."; return }
+            let granted = await AVAudioApplication.requestRecordPermission()
+            guard generation == startID, !Task.isCancelled else { return }
+            guard granted else { status = "Немає дозволу на мікрофон."; return }
         }
         if wake {
             let permission = await withCheckedContinuation { (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
+            guard generation == startID, !Task.isCancelled else { return }
             guard permission == .authorized else { status = "Немає дозволу на розпізнавання мовлення."; return }
             let candidates = ["uk-UA", "en-US"].compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
             guard let r = candidates.first(where: { $0.supportsOnDeviceRecognition && $0.isAvailable }) else {
@@ -71,7 +95,7 @@ import AudioToolbox
                 let node = audio.inputNode
                 let input = node.outputFormat(forBus: 0)
                 guard input.sampleRate > 0, input.channelCount > 0 else { throw RayGemini.failure("Мікрофон не готовий.") }
-                let id = UUID(); generation = id
+                let id = startID
                 node.installTap(onBus: 0, bufferSize: 1024, format: input) { [weak self] buffer, _ in
                     guard let samples = buffer.floatChannelData?[0] else { return }
                     let count = Int(buffer.frameLength)
@@ -98,6 +122,7 @@ import AudioToolbox
                     }
                 }
             }
+            guard generation == startID, !Task.isCancelled else { return }
             engine = audio; player = output
             try audio.start()
             output.play()
@@ -148,7 +173,7 @@ import AudioToolbox
     }
     private func open() async {
         guard !active, let key = RayGemini.key() else { return }
-        active = true; ready = false; status = "Підключення до Gemini…"; transcript = ""; lastActivity = Date()
+        ready = false; status = "Підключення до Gemini…"; transcript = ""; lastActivity = Date(); active = true
         var url = URLComponents(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
         url.queryItems = [URLQueryItem(name: "key", value: key)]
         guard let address = url.url else { endSession(); return }
@@ -208,7 +233,7 @@ import AudioToolbox
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.socket === ws, !Task.isCancelled else { return }
-                if Date().timeIntervalSince(self.lastActivity) > 30 { self.endSession(); return }
+                if Date().timeIntervalSince(self.lastActivity) > 30 && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
                 if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 0.45) {
                     try? await self.send(["realtimeInput": ["video": ["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]], ws)
                 }
@@ -238,7 +263,7 @@ import AudioToolbox
     }
     func shutdown() {
         generation = UUID()
-        armed = false; active = false; ready = false
+        starting = false; armed = false; active = false; ready = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
