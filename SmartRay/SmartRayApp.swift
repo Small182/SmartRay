@@ -138,7 +138,7 @@ final class GlassesModel: ObservableObject {
         if ProcessInfo.processInfo.arguments.contains("--screenshot") { return }
         #endif
         if geminiModel == "gemini-2.5-flash" { geminiModel = "gemini-3.5-flash-lite" }
-        if ttsProvider == "piper" { ttsProvider = "azure" }
+        if ttsProvider == "piper" || (ttsProvider == "supertonic" && !RaySupertonic.available) { ttsProvider = "azure" }
         configureSDK()
     }
 

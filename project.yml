@@ -3,9 +3,6 @@ options:
   deploymentTarget:
     iOS: "17.2"
 packages:
-  Supertonic:
-    url: https://github.com/onethreeeseven/supertonic.swift.git
-    exactVersion: 0.6.1
   MetaWearables:
     url: https://github.com/meta/meta-wearables-dat-ios
     exactVersion: 1.1.0
@@ -17,8 +14,6 @@ targets:
       - path: SmartRay
         excludes: [Info.plist, SmartRay.entitlements]
     dependencies:
-      - package: Supertonic
-        product: Supertonic
       - package: MetaWearables
         product: MWDATCore
       - package: MetaWearables

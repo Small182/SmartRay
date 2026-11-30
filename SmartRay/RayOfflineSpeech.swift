@@ -1,6 +1,8 @@
 import Foundation
 import Security
+#if canImport(Supertonic)
 import Supertonic
+#endif
 
 enum RayAzureVoice {
     private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "SmartRay.AzureSpeech", kSecAttrAccount as String: "apiKey"]
@@ -57,7 +59,9 @@ enum RayAzureVoice {
     }
 }
 
+#if canImport(Supertonic)
 actor RaySupertonic {
+    nonisolated static let available = true
     static let shared = RaySupertonic()
     private var engine: Supertonic?
     nonisolated static var assets: ModelAssets {
@@ -86,11 +90,22 @@ actor RaySupertonic {
     }
 }
 
+#else
+actor RaySupertonic {
+    static let shared = RaySupertonic()
+    nonisolated static let available = false
+    struct UnavailableAssets { let isComplete = false }
+    nonisolated static var assets: UnavailableAssets { UnavailableAssets() }
+    func download() async throws { throw RayGemini.failure("Supertonic недоступний у цій збірці.") }
+    func audio(_ text: String) async throws -> Data { throw RayGemini.failure("Supertonic недоступний у цій збірці.") }
+}
+#endif
+
 enum RaySpeech {
     static var language: String { UserDefaults.standard.string(forKey: "voiceLanguage") == "en-US" ? "en-US" : "uk-UA" }
     static var provider: String {
         let stored = UserDefaults.standard.string(forKey: "ttsProvider") ?? "azure"
-        return stored == "piper" ? "azure" : stored
+        return stored == "piper" || (stored == "supertonic" && !RaySupertonic.available) ? "azure" : stored
     }
     static func audio(text: String, geminiVoice: String) async throws -> Data? {
         let clean = text.replacingOccurrences(of: #"\[([^\]]+)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression)

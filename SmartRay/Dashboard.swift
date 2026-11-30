@@ -795,7 +795,7 @@ struct Dashboard: View {
         Section("Озвучення") {
             Picker("Синтезатор", selection: $model.ttsProvider) {
                 Text("Microsoft Neural · онлайн").tag("azure")
-                Text("Supertonic 3 · офлайн").tag("supertonic")
+                if RaySupertonic.available { Text("Supertonic 3 · офлайн").tag("supertonic") }
                 Text("Gemini TTS").tag("gemini")
                 Text("Системний iOS").tag("system")
             }
@@ -818,7 +818,7 @@ struct Dashboard: View {
                 if !azureStatus.isEmpty { Text(azureStatus).font(.caption) }
                 Text("Використовуйте тариф F0. Текст озвучення надсилається Microsoft.").font(.footnote).foregroundStyle(.secondary)
             }
-            if model.ttsProvider == "supertonic" || model.ttsProvider == "azure" {
+            if RaySupertonic.available && (model.ttsProvider == "supertonic" || model.ttsProvider == "azure") {
                 if RaySupertonic.assets.isComplete {
                     Picker("Офлайн-голос", selection: $supertonicVoice) {
                         ForEach(["F1","F2","F3","F4","F5","M1","M2","M3","M4","M5"], id: \.self) { voice in
