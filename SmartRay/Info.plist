@@ -17,7 +17,10 @@
 <key>NSBluetoothPeripheralUsageDescription</key><string>Підключення окулярів Ray-Ban Meta.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Отримання відео з окулярів через Wi-Fi.</string>
 <key>NSBonjourServices</key><array><string>_bonjour._tcp</string></array>
-<key>NSLocationWhenInUseUsageDescription</key><string>Визначення приблизного міста для погоди та локальних запитів Gemini. До Gemini передається тільки назва міста.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>Визначення приблизного міста для погоди та локальних пошукових запитів. До пошукового сервісу передається тільки назва міста.</string>
+<key>NSContactsUsageDescription</key><string>Пошук контакту для підтвердженого дзвінка або повідомлення.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Створення нагадувань за голосовою командою.</string>
+<key>NSCalendarsWriteOnlyAccessUsageDescription</key><string>Створення подій календаря за голосовою командою.</string>
 <key>NSMicrophoneUsageDescription</key><string>Голосовий асистент та запис звуку з окулярів.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Локальне розпізнавання фрази активації Рей.</string>
 <key>NSPhotoLibraryAddUsageDescription</key><string>Збереження фотографій з окулярів.</string>

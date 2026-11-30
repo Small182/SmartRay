@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import MessageUI
+import AVFoundation
 import ImageIO
 import MWDATCore
 import MWDATCamera
@@ -73,6 +75,12 @@ struct Dashboard: View {
     @StateObject private var model = GlassesModel()
     @StateObject private var live = RayLive()
     @ObservedObject private var localAI = RayLocalAI.shared
+    @ObservedObject private var actions = RayActions.shared
+    @ObservedObject private var spotify = RaySpotify.shared
+    @State private var systemCommandStatus = ""
+    @State private var shortcutName = ""
+    @State private var contactAlias = ""
+    @State private var contactName = ""
     @State private var confirmRemoveModels = false
     @StateObject private var location = RayLocation()
     @Environment(\.scenePhase) private var scenePhase
@@ -169,6 +177,10 @@ struct Dashboard: View {
             model.onBeforeRecording = { if live.active || live.armed { live.shutdown() } }
             live.onPhotoCommand = { model.takePhoto() }
             live.onVideoCommand = { model.toggleVideo() }
+            model.onTempleTouch = {
+                guard model.touchActivation, liveConsent, localAI.ready, model.recordingSince == nil, !model.finishingVideo else { return }
+                Task { await live.activateFromTemple(frame: { guard liveVision else { return nil }; return try await model.captureForChat() }) }
+            }
             if screenshotMode == nil && !didApplyStartupTab {
                 didApplyStartupTab = true
                 tab = startupTab
@@ -193,7 +205,11 @@ struct Dashboard: View {
     private var dashboardDialogs: some View {
         dashboardTabs
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
-            Button("Увімкнути") { liveConsent = true; startChat(waitForWake: wakeAfterConsent) }
+            Button("Увімкнути") {
+                liveConsent = true
+                if wakeAfterConsent || tab == .chat { startChat(waitForWake: wakeAfterConsent) }
+                else if model.touchActivation { Task { _ = await AVAudioApplication.requestRecordPermission() } }
+            }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Голос і фотографії обробляються локально на iPhone. Якщо ввімкнено пошук, пошукові слова та розпізнані ознаки предмета передаються пошуковому сервісу.") }
         .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
@@ -249,6 +265,20 @@ struct Dashboard: View {
             }
         }
         .onChange(of: model.captureButtons) { _, _ in model.updateCaptureButtons() }
+        .onChange(of: model.touchActivation) { _, enabled in
+            model.updateCaptureButtons()
+            if enabled {
+                if !liveConsent { wakeAfterConsent = liveWake; confirmLive = true }
+                else { Task { _ = await AVAudioApplication.requestRecordPermission() } }
+                if model.available && model.sessionState == .idle { model.connect() }
+            }
+        }
+        .sheet(item: $actions.messageDraft) { draft in
+            RayMessageComposer(draft: draft) { result in
+                actions.messageDraft = nil
+                systemCommandStatus = result == .sent ? "Повідомлення надіслано" : result == .failed ? "Помилка надсилання" : "Надсилання скасовано"
+            }
+        }
         .fullScreenCover(isPresented: $fullScreenCamera) { cameraFullscreen }
         .alert("SmartRay", isPresented: Binding(get: { !model.message.isEmpty }, set: { if !$0 { model.message = "" } })) {
             Button("OK") { model.message = "" }
@@ -572,6 +602,15 @@ struct Dashboard: View {
             }.padding(.horizontal, 16).padding(.vertical, 8)
                 .background(.regularMaterial)
             Divider()
+            if !actions.pendingLabel.isEmpty {
+                HStack {
+                    Text(actions.pendingLabel).font(.caption).lineLimit(3)
+                    Spacer()
+                    Button("Підтвердити") { Task { systemCommandStatus = await actions.openPending() } }.buttonStyle(.borderedProminent)
+                    Button { actions.cancelPending() } label: { Image(systemName: "xmark.circle") }
+                }.padding(10)
+            }
+            if !systemCommandStatus.isEmpty { Text(systemCommandStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
@@ -711,6 +750,8 @@ struct Dashboard: View {
         Form {
             NavigationLink { generalSettings.navigationTitle("Загальні") } label: { Label("Загальні", systemImage: "gearshape") }
             NavigationLink { assistantSettings.navigationTitle("Асистент") } label: { Label("Асистент", systemImage: "waveform") }
+            NavigationLink { commandSettings.navigationTitle("Команди") } label: { Label("Команди", systemImage: "command") }
+            NavigationLink { spotifySettings.navigationTitle("Spotify") } label: { Label("Spotify", systemImage: "music.note") }
             NavigationLink { mediaSettings.navigationTitle("Медіа") } label: { Label("Медіа", systemImage: "camera") }
             NavigationLink { searchSettings.navigationTitle("Пошук") } label: { Label("Пошук", systemImage: "magnifyingglass") }
             NavigationLink { RayNetworkSettings(model: model).navigationTitle("Мережа") } label: { Label("Мережа", systemImage: "wifi") }
@@ -781,6 +822,9 @@ struct Dashboard: View {
             Section("Рей · голосовий діалог") {
                 if live.active || live.armed { Button("Зупинити Рей") { live.shutdown() } }
                 Toggle("Активація «Привіт, Рей»", isOn: $liveWake)
+                Toggle("Активація дотиком до дужки", isOn: $model.touchActivation)
+                LabeledContent("Подія окулярів", value: model.inputStatus)
+                Text("Для економії батареї вимкни голосову активацію та залиш дотик. Спочатку підключи окуляри й надай дозвіл на мікрофон. Події у фоні залежать від SDK та прошивки.").font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Стан асистента", value: live.status)
                 Button("Почати очікування фрази") {
                     startChat(waitForWake: true)
@@ -845,6 +889,74 @@ struct Dashboard: View {
         }
     }
     
+    private var commandSettings: some View {
+        Form {
+            Section("Системні дії") {
+                Toggle("Голосові команди", isOn: Binding(get: { actions.enabled }, set: { actions.setEnabled($0) }))
+                Button("Надати доступ до контактів, календаря та нагадувань") { Task { await actions.authorize() } }
+                if !actions.permissionStatus.isEmpty { Text(actions.permissionStatus).font(.caption) }
+                if !actions.pendingLabel.isEmpty {
+                    Text(actions.pendingLabel)
+                    Button("Виконати команду") { Task { systemCommandStatus = await actions.openPending() } }
+                    Button("Скасувати", role: .cancel) { actions.cancelPending() }
+                }
+                if !systemCommandStatus.isEmpty { Text(systemCommandStatus).font(.caption) }
+                Text("Подзвони Олегу; напиши Олегу: я вдома; нагадай завтра о 8:00 купити хліб; додай зустріч завтра о 14:00 нарада. Дзвінки й повідомлення потребують підтвердження.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Імена контактів") {
+                TextField("Як називаєш контакт, наприклад мамі", text: $contactAlias)
+                TextField("Точне ім’я в контактах", text: $contactName)
+                Button("Зберегти відповідність") {
+                    let alias = contactAlias.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let name = contactName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !alias.isEmpty, !name.isEmpty else { return }
+                    var map = UserDefaults.standard.dictionary(forKey: "rayContactAliases") as? [String: String] ?? [:]
+                    map[alias] = name; UserDefaults.standard.set(map, forKey: "rayContactAliases")
+                    contactAlias = ""; contactName = ""; systemCommandStatus = "Відповідність збережено"
+                }
+                Button("Очистити відповідності", role: .destructive) { UserDefaults.standard.removeObject(forKey: "rayContactAliases") }
+            }
+            Section("Нотатки SmartRay") {
+                if actions.notes.isEmpty { Text("Немає нотаток").foregroundStyle(.secondary) }
+                ForEach(actions.notes) { note in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note.text).textSelection(.enabled)
+                        Text(note.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.onDelete(perform: actions.delete)
+                Text("Скажи «Створи нотатку купити каву». Нотатки зберігаються на iPhone.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Швидкі команди iOS") {
+                TextField("Назва наявної команди", text: $shortcutName)
+                Button("Передати тестову команду") {
+                    Task { do { systemCommandStatus = try await actions.handle("Запусти команду " + shortcutName) ?? "Команди вимкнені" } catch { systemCommandStatus = error.localizedDescription } }
+                }.disabled(shortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Text("Створи команду в застосунку «Команди», потім скажи «Запусти команду [назва]: [текст]». Для Apple Notes створи Ray Note із дією «Створити нотатку» та вхідними даними швидкої команди. iOS може вимагати розблокування.").font(.footnote).foregroundStyle(.secondary)
+                Link("Інструкція Apple", destination: URL(string: "https://support.apple.com/guide/shortcuts/apd624386f42/ios")!)
+            }
+        }
+    }
+    private var spotifySettings: some View {
+        Form {
+            Section("Spotify") {
+                TextField("Client ID", text: $spotify.clientID).textInputAutocapitalization(.never).autocorrectionDisabled().disabled(spotify.authorizing)
+                LabeledContent("Стан", value: spotify.connected ? "Підключено" : "Не підключено")
+                Button(spotify.authorizing ? "Авторизація…" : "Підключити Spotify") { spotify.authorize() }.disabled(spotify.authorizing)
+                if spotify.connected { Button("Відключити Spotify", role: .destructive) { spotify.disconnect() }.disabled(spotify.authorizing) }
+                if !spotify.status.isEmpty { Text(spotify.status).font(.caption) }
+                Link("Spotify Developer Dashboard", destination: URL(string: "https://developer.spotify.com/dashboard")!)
+                Text("У Spotify Dashboard створи застосунок Web API, додай redirect URI smartray://spotify-callback і встав Client ID. Client Secret не потрібен. Для керування відтворенням потрібен Premium і активний програвач Spotify.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("Приклади") {
+                Text("Постав музику на паузу")
+                Text("Наступна пісня")
+                Text("Що зараз грає?")
+                Text("Увімкни пісню Обійми Океан Ельзи")
+                Text("Увімкни плейлист український рок")
+            }
+        }
+    }
+
     private var mediaSettings: some View {
         Form {
             Section("Камера") {

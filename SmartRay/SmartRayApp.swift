@@ -18,6 +18,9 @@ struct SmartRayApp: App {
 @MainActor
 final class GlassesModel: ObservableObject {
     @AppStorage("captureButtons") var captureButtons = true
+    @AppStorage("rayTouchActivation") var touchActivation = false
+    var onTempleTouch: (() -> Void)?
+    private var lastTempleTouch = Date.distantPast
     @AppStorage("captureSounds") var captureSounds = true
     @Published var inputStatus = "Не підключено"
     @Published var recordingSince: Date?
@@ -409,9 +412,12 @@ final class GlassesModel: ObservableObject {
         }
     }
     private func attachInputs(_ session: DeviceSession) {
-        guard inputs == nil, captureButtons else { return }
+        guard inputs == nil, captureButtons || touchActivation else { return }
+        var sources = Set<InputSource>()
+        if captureButtons { sources.insert(.captureButton) }
+        if touchActivation { sources.insert(.captouch) }
         do {
-            guard let attached = try session.addInputs(configuration: InputsConfiguration(sources: [.captureButton], consumeBack: false)) else {
+            guard let attached = try session.addInputs(configuration: InputsConfiguration(sources: sources, consumeBack: false)) else {
                 inputStatus = "Недоступно"; return
             }
             inputs = attached
@@ -419,12 +425,19 @@ final class GlassesModel: ObservableObject {
             inputTask = Task { [weak self] in
                 for await event in attached.events {
                     guard let self, !Task.isCancelled else { return }
+                    if case .select(source: .captouch, timestampMs: _) = event, self.touchActivation {
+                        guard Date().timeIntervalSince(self.lastTempleTouch) > 0.8 else { continue }
+                        self.lastTempleTouch = Date()
+                        self.inputStatus = "Дотик до дужки"
+                        self.onTempleTouch?()
+                        continue
+                    }
                     if case let .capture(press, source, _) = event, source == .captureButton {
                         self.inputStatus = String(describing: press)
                         guard self.captureButtons else { continue }
                         if press == .shortPress {
                             if self.recordingSince != nil { self.stopVideo() } else { await self.captureFromButton(video: false) }
-                        } else if String(describing: press).lowercased().contains("long"), self.recordingSince == nil { await self.captureFromButton(video: true) }
+                        } else if press == .hold, self.recordingSince == nil { await self.captureFromButton(video: true) }
                     }
                 }
                 if !Task.isCancelled { self?.inputStatus = "Потік подій завершено" }
@@ -432,11 +445,10 @@ final class GlassesModel: ObservableObject {
         } catch { inputStatus = error.localizedDescription }
     }
     func updateCaptureButtons() {
-        if !captureButtons {
-            inputTask?.cancel(); inputTask = nil
-            if inputs != nil { try? session?.removeInputs() }
-            inputs = nil; inputStatus = "Вимкнено"
-        } else if let session, sessionState == .started { attachInputs(session) }
+        inputTask?.cancel(); inputTask = nil
+        if inputs != nil { try? session?.removeInputs() }
+        inputs = nil; inputStatus = "Вимкнено"
+        if captureButtons || touchActivation, let session, sessionState == .started { attachInputs(session) }
     }
     private func captureFromButton(video: Bool) async {
         guard !pendingButtonCapture, !finishingVideo, sessionState == .started else { return }

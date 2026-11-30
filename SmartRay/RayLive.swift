@@ -153,6 +153,14 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published private var localBusy = false
     @Published private(set) var serviceName = ""
 
+    func activateFromTemple(frame: @escaping () async throws -> UIImage?) async {
+        guard !starting else { return }
+        if active { if armed { returnToStandby() } else { shutdown() }; return }
+        if armed && engine != nil {
+            guard !localBusy else { return }
+            await activateWake(heard: true)
+        } else { await enable(wake: false, frame: frame) }
+    }
     func startConversation(frame: @escaping () async throws -> UIImage?) async {
         guard !starting else { return }
         if active && !previewOnly { return }
@@ -349,7 +357,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, !Task.isCancelled, self.active else { return }
-                if self.armed && !self.localBusy && Date().timeIntervalSince(self.lastActivity) > 30 { self.endSession(); return }
+                if (self.armed || UserDefaults.standard.bool(forKey: "rayTouchActivation")) && !self.localBusy && Date().timeIntervalSince(self.lastActivity) > 30 { self.endSession(); return }
             }
         }
         status = "Рей слухає · локально"
@@ -449,6 +457,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     if ["завершити розмову", "закінчити розмову", "заверши розмову"].contains(command) { self.endSession(); return }
                     if ["зроби фото", "сфотографуй", "зроби знімок"].contains(command) { self.onPhotoCommand?(); answer = "Роблю фото." }
                     else if ["почни запис відео", "запиши відео"].contains(command) { self.onVideoCommand?(); return }
+                    else if let response = try await RayActions.shared.handle(question) { answer = response }
                     else {
                         self.status = "Рей думає · локально"
                         var image: UIImage?
@@ -603,6 +612,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if armed { startRecognition() } else { shutdown() }
     }
     func shutdown() {
+        if !RayActions.shared.needsOpen { RayActions.shared.cancelPending() }
         persistChat()
         localTask?.cancel(); localTask = nil; localBusy = false
         localSpeaker.stopSpeaking(at: .immediate)
