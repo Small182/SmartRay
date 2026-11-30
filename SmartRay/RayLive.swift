@@ -279,6 +279,14 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     @unknown default: continue
                     }
                     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+                    if let apiError = json["error"] as? [String: Any] {
+                        let message = apiError["message"] as? String ?? "Помилка Gemini Live"
+                        let code = apiError["code"] as? Int ?? 0
+                        let detail = RayGemini.apiFailure(code: code, message: message, model: self.liveModel).localizedDescription
+                        self.shutdown()
+                        self.status = detail
+                        return
+                    }
                     if json["setupComplete"] != nil {
                         self.ready = true; self.status = "Рей слухає"
                         if !self.previewOnly {
@@ -325,8 +333,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     }
                 } catch {
                     guard let self, self.socket === ws else { return }
-                    self.endSession()
-                    self.status = "Gemini Live: з’єднання завершено. Перевірте модель, доступ API та підтримку Google Search. Можна вимкнути пошук у параметрах і повторити."
+                    let reason = ws.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? error.localizedDescription
+                    self.shutdown()
+                    self.status = RayGemini.apiFailure(code: 0, message: reason, model: self.liveModel).localizedDescription
                     return
                 }
             }
@@ -336,7 +345,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.socket === ws, !Task.isCancelled else { return }
                 if Date().timeIntervalSince(self.lastActivity) > 30 && (self.armed || self.previewOnly || !self.ready) { self.endSession(); return }
-                if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 0.85) {
+                if self.ready && !self.previewOnly, let frame = self.frameProvider?(), let jpeg = frame.jpegData(compressionQuality: 1.0) {
                     try? await self.send(["realtimeInput": ["video": ["mimeType":"image/jpeg","data":jpeg.base64EncodedString()]]], ws)
                 }
             }

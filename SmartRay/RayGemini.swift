@@ -27,11 +27,21 @@ enum RayGemini {
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
     static func ask(model: String, prompt: String, image: UIImage?) async throws -> String {
+        let search = RayContext.searchEnabled
+        do { return try await requestAnswer(model: model, prompt: prompt, image: image, search: search) }
+        catch {
+            let code = (error as NSError).code
+            guard search, code == 429 else { throw error }
+            let answer = try await requestAnswer(model: model, prompt: prompt, image: image, search: false)
+            return "Пошук недоступний через ліміт Gemini.\n" + answer
+        }
+    }
+    private static func requestAnswer(model: String, prompt: String, image: UIImage?, search: Bool) async throws -> String {
         guard let key = key(), !key.isEmpty else { throw failure("Введіть та збережіть Gemini API-ключ у параметрах.") }
         guard !model.isEmpty, model.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" }),
               let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else { throw failure("Некоректна назва моделі.") }
         var parts: [[String: Any]] = [["text": prompt]]
-        if let image, let jpeg = image.jpegData(compressionQuality: 0.75) {
+        if let image, let jpeg = image.jpegData(compressionQuality: 1.0) {
             parts.append(["inline_data": ["mime_type": "image/jpeg", "data": jpeg.base64EncodedString()]])
         }
         var request = URLRequest(url: url)
@@ -39,15 +49,15 @@ enum RayGemini {
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
-            "system_instruction": ["parts": [["text": "Ти Рей, помічниця користувача. Відповідай українською, стисло й точно. " + RayContext.instruction()]]],
+            "system_instruction": ["parts": [["text": "Ти Рей, помічниця користувача. Відповідай українською, стисло й точно. " + RayContext.instruction(search: search)]]],
             "contents": [["parts": parts]]
         ]
-        if RayContext.searchEnabled { body["tools"] = [["google_search": [String: Any]()]] }
+        if search { body["tools"] = [["google_search": [String: Any]()]] }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw failure((object?["error"] as? [String: Any])?["message"] as? String ?? "Помилка Gemini")
+            throw apiFailure(code: (response as? HTTPURLResponse)?.statusCode ?? 0, message: (object?["error"] as? [String: Any])?["message"] as? String ?? "Помилка Gemini", model: model)
         }
         let candidates = object?["candidates"] as? [[String: Any]]
         let content = candidates?.first?["content"] as? [String: Any]
@@ -103,7 +113,7 @@ enum RayGemini {
         let (data, response) = try await URLSession.shared.data(for: request)
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw failure((object?["error"] as? [String:Any])?["message"] as? String ?? "Помилка Gemini TTS.")
+            throw apiFailure(code: (response as? HTTPURLResponse)?.statusCode ?? 0, message: (object?["error"] as? [String:Any])?["message"] as? String ?? "Помилка Gemini TTS.", model: "Gemini TTS")
         }
         let steps = object?["steps"] as? [[String:Any]] ?? []
         let audio = steps.filter { ($0["type"] as? String) == "model_output" }
@@ -113,6 +123,12 @@ enum RayGemini {
             throw failure("Gemini не повернув аудіо.")
         }
         return wav
+    }
+    static func apiFailure(code: Int, message: String, model: String) -> NSError {
+        let lower = message.lowercased()
+        let quota = code == 429 || lower.contains("quota") || lower.contains("resource_exhausted")
+        let detail = quota ? "Вичерпано квоту або ліміт запитів Gemini (\(model)). Перевірте ліміти в Google AI Studio. Вимкніть пошук або повторіть після поновлення квоти." : message
+        return NSError(domain: "SmartRay.Gemini", code: quota ? 429 : code, userInfo: [NSLocalizedDescriptionKey: detail])
     }
     static func failure(_ text: String) -> NSError { NSError(domain: "SmartRay", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
 }

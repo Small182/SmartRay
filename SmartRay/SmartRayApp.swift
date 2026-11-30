@@ -111,10 +111,17 @@ final class GlassesModel: ObservableObject {
                     }
                     geminiPlayer = player
                     guard player.play() else { throw RayGemini.failure("Не вдалося відтворити голос Gemini.") }
-                } catch is CancellationError {} catch { message = "Озвучення Gemini: " + error.localizedDescription }
+                } catch is CancellationError {} catch {
+                    guard !Task.isCancelled else { return }
+                    speakLocally(text)
+                    audioStatus = "Gemini TTS недоступний · голос iOS"
+                }
             }
             return
         }
+        speakLocally(text)
+    }
+    private func speakLocally(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: voiceLanguage)
         speaker.speak(utterance)
