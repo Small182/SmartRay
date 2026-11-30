@@ -190,7 +190,7 @@ struct Dashboard: View {
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
             Button("Увімкнути") { liveConsent = true; startChat() }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Після активації голос і дозволені кадри передаватимуться вибраному сервісу Gemini або Groq. У режимі Автоматично можливе перемикання між ними. До активації розпізнавання ключової фрази відбувається локально.") }
+        } message: { Text("Після активації голос і знімок лише за візуальним запитом передаватимуться вибраному сервісу Gemini або Groq. У режимі Автоматично можливе перемикання між ними. До активації розпізнавання ключової фрази відбувається локально.") }
         .confirmationDialog("Очистити чат?", isPresented: $confirmClearChat, titleVisibility: .visible) {
             Button("Очистити", role: .destructive) { live.shutdown(); live.clearChat() }
             Button("Скасувати", role: .cancel) {}
@@ -909,7 +909,7 @@ struct Dashboard: View {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів: Google Search у Gemini або Browser Search у Groq (GPT-OSS). До AI передається лише назва міста за згодою, без координат. Зміни діють для наступної голосової сесії. Пошук може мати окремі ліміти або плату API.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Tavily, Browser Search у Groq або резервний DuckDuckGo. Google Search Grounding не вмикається автоматично, щоб уникнути платних пошукових запитів. Використовуйте ключі без платного білінгу. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)

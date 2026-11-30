@@ -95,6 +95,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var framesTask: Task<Void, Never>?
+    private var liveToolTask: Task<Void, Never>?
+    private var liveToolID = UUID()
     private var recognition: SFSpeechRecognitionTask?
     private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
@@ -340,10 +342,17 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             var setup: [String: Any] = [
                 "model": "models/" + liveModel,
                 "generationConfig": ["responseModalities": ["AUDIO"], "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": voice]]]],
-                "systemInstruction": ["parts": [["text": RayReply.style + " Аналізуй кадри лише у контексті запиту. " + RayContext.instruction()]]],
+                "systemInstruction": ["parts": [["text": RayReply.style + " Для явного запиту про те, що користувач бачить, обов’язково викликай inspect_scene перед відповіддю. Не вигадуй, що камера вже показала. Для інших запитів не викликай камеру. " + RayContext.instruction(search: false)]]],
                 "inputAudioTranscription": [:], "outputAudioTranscription": [:]
             ]
-            if RayContext.searchEnabled && !previewOnly { setup["tools"] = [["googleSearch": [String: Any]()]] }
+            if !previewOnly {
+                let declaration: [String: Any] = [
+                    "name": "inspect_scene",
+                    "description": "Only when the user explicitly asks to look at, identify, read or search what they see. Take one current photo from their glasses. Never take pictures for unrelated questions.",
+                    "parameters": ["type": "OBJECT", "properties": ["question": ["type": "STRING", "description": "The actual user's visual question"]], "required": ["question"]]
+                ]
+                setup["tools"] = [["functionDeclarations": [declaration]]]
+            }
             try await send(["setup": setup], ws)
         } catch { endSession(); status = "Не вдалося відкрити Gemini Live."; return }
         receiveTask = Task { [weak self] in
@@ -379,6 +388,14 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         if self.previewOnly {
                             try await self.send(["realtimeInput": ["text": "Скажи: Привіт! Я Рей, твоя голосова помічниця."]], ws)
                         }
+                    }
+                    if let cancellation = json["toolCallCancellation"] as? [String: Any], cancellation["ids"] != nil {
+                        self.liveToolID = UUID()
+                        self.liveToolTask?.cancel()
+                        self.liveToolTask = nil
+                    }
+                    if let tool = json["toolCall"] as? [String: Any], let calls = tool["functionCalls"] as? [[String: Any]] {
+                        self.handleLiveTools(calls, socket: ws)
                     }
                     if let server = json["serverContent"] as? [String: Any] {
                         if server["interrupted"] as? Bool == true {
@@ -433,11 +450,43 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             }
         }
     }
+    private func handleLiveTools(_ calls: [[String: Any]], socket ws: URLSessionWebSocketTask) {
+        liveToolTask?.cancel()
+        let id = UUID()
+        liveToolID = id
+        liveToolTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.liveToolID == id { self.liveToolTask = nil } }
+            var responses: [[String: Any]] = []
+            for call in calls {
+                guard let callID = call["id"] as? String, let name = call["name"] as? String else { continue }
+                var result = "Невідома дія."
+                if name == "inspect_scene" {
+                    let args = call["args"] as? [String: Any]
+                    let question = args?["question"] as? String ?? ""
+                    if RayGroq.refersToImage(question) {
+                        do {
+                            self.status = "Рей робить знімок…"
+                            if let image = try await self.frameProvider?() {
+                                self.status = "Рей аналізує знімок…"
+                                result = try await RayGemini.inspectScene(question: question, image: image)
+                            } else { result = "Камера в чаті вимкнена." }
+                        } catch is CancellationError { return }
+                        catch { result = "Не вдалося отримати або проаналізувати знімок: " + error.localizedDescription }
+                    } else { result = "Знімок дозволений лише для явного запиту користувача про те, що він бачить." }
+                }
+                responses.append(["id": callID, "name": name, "response": ["result": result]])
+            }
+            guard !Task.isCancelled, self.liveToolID == id, self.socket === ws else { return }
+            try? await self.send(["toolResponse": ["functionResponses": responses]], ws)
+        }
+    }
     private func switchToGroqIfNeeded(_ detail: String) -> Bool {
         let text = detail.lowercased()
         guard allowGroqFallback, text.contains("quota") || text.contains("квоту") || text.contains("resource_exhausted") || text.contains("429") || text.contains("overload") || text.contains("unavailable") else { return false }
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         framesTask?.cancel(); framesTask = nil
+        liveToolID = UUID(); liveToolTask?.cancel(); liveToolTask = nil
         receiveTask = nil
         resetSpeechPlayback(); discardLiveAudio = false
         usingGroq = true
@@ -646,6 +695,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         groqPCM.removeAll(); groqPreRoll.removeAll()
         ready = false; active = false
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
+        liveToolID = UUID(); liveToolTask?.cancel(); liveToolTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         player?.stop(); player?.play()
         heardWake = false
@@ -664,6 +714,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
+        liveToolID = UUID(); liveToolTask?.cancel(); liveToolTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         player?.stop()
         if let engine { if !previewOnly { engine.inputNode.removeTap(onBus: 0) }; engine.stop() }
