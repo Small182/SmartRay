@@ -3,6 +3,12 @@ import Speech
 import SwiftUI
 import AudioToolbox
 
+struct RayChatMessage: Identifiable, Equatable {
+    let id = UUID()
+    let user: Bool
+    var text: String
+}
+
 @MainActor final class RayLive: ObservableObject {
     static let voices = ["Zephyr","Puck","Charon","Kore","Fenrir","Leda","Orus","Aoede","Callirrhoe","Autonoe","Enceladus","Iapetus","Umbriel","Algieba","Despina","Erinome","Algenib","Rasalgethi","Laomedeia","Achernar","Alnilam","Schedar","Gacrux","Pulcherrima","Achird","Zubenelgenubi","Vindemiatrix","Sadachbia","Sadaltager","Sulafat"]
     @Published var active = false
@@ -11,6 +17,42 @@ import AudioToolbox
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
+    @Published private(set) var messages: [RayChatMessage] = []
+    @Published private(set) var ready = false
+    @Published private(set) var heardWake = false
+    private var inputID: UUID?
+    private var outputID: UUID?
+    private var inputText = ""
+    private var mutedUntil = Date.distantPast
+    private func appendChunk(_ text: String, user: Bool) {
+        guard !text.isEmpty, !previewOnly else { return }
+        let id = user ? inputID : outputID
+        if let id, let index = messages.firstIndex(where: { $0.id == id }) {
+            messages[index].text += text
+        } else {
+            let message = RayChatMessage(user: user, text: text)
+            messages.append(message)
+            if user { inputID = message.id } else { outputID = message.id }
+        }
+    }
+    func clearChat() {
+        messages.removeAll(); inputID = nil; outputID = nil; inputText = ""
+        transcript = ""
+    }
+    private func cue(ready: Bool) {
+        let rate = 24000.0
+        let duration = ready ? 0.24 : 0.13
+        let count = Int(rate * duration)
+        var samples = [Int16](repeating: 0, count: count)
+        for i in 0..<count {
+            let t = Double(i) / rate
+            let f = ready ? (t < duration/2 ? 660.0 : 880.0) : 440.0
+            let envelope = min(1, min(t / 0.018, (duration - t) / 0.035))
+            samples[i] = Int16(sin(2 * .pi * f * t) * max(0, envelope) * 7000)
+        }
+        mutedUntil = Date().addingTimeInterval(duration + 0.08)
+        play(samples.withUnsafeBytes { Data($0) })
+    }
     var isConversation: Bool { active && !previewOnly }
     var onPhotoCommand: (() -> Void)?
     var onVideoCommand: (() -> Void)?
@@ -22,7 +64,6 @@ import AudioToolbox
     private var recognition: SFSpeechRecognitionTask?
     private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognizer: SFSpeechRecognizer?
-    private var ready = false
     private var lastActivity = Date()
     private var lastVideo = Date.distantPast
     private var liveModel = "gemini-3.8-live"
@@ -42,7 +83,8 @@ import AudioToolbox
 
     func sendText(_ prompt: String) async {
         guard isReady, let socket else { return }
-        transcript += "\n\nВи: " + prompt + "\nРей: "
+        inputID = nil; outputID = nil; inputText = ""
+        messages.append(RayChatMessage(user: true, text: prompt))
         lastActivity = Date()
         do { try await send(["realtimeInput": ["text": prompt]], socket) }
         catch { status = error.localizedDescription }
@@ -54,6 +96,7 @@ import AudioToolbox
         let startID = UUID(); generation = startID
         defer { if generation == startID || engine != nil { starting = false } }
         status = "Підключення…"
+        heardWake = false
         guard RayGemini.key()?.isEmpty == false else { status = "Збережіть Gemini API-ключ."; return }
         liveModel = model; self.voice = voice; useWake = wake; frameProvider = frame; previewOnly = preview
         if !preview {
@@ -146,6 +189,9 @@ import AudioToolbox
                 if words.contains("рей") || words.contains("ray") {
                     self.speechRequest?.endAudio(); self.speechRequest = nil
                     self.recognition?.cancel(); self.recognition = nil
+                    self.heardWake = true
+                    self.status = "Фразу розпізнано · підключення…"
+                    self.cue(ready: false)
                     await self.open()
                 } else if error != nil || result?.isFinal == true {
                     self.speechRequest = nil
@@ -160,7 +206,7 @@ import AudioToolbox
             guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else { shutdown(); status = "Bluetooth-мікрофон відключено."; return }
             if let local { speechRequest?.append(local) }; return
         }
-        guard active, ready, !previewOnly, pendingAudio < 8, let socket else { return }
+        guard active, ready, !previewOnly, Date() >= mutedUntil, pendingAudio < 8, let socket else { return }
         guard AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.portType == .bluetoothHFP }) else {
             shutdown(); status = "Bluetooth-мікрофон відключено."; return
         }
@@ -173,7 +219,7 @@ import AudioToolbox
     }
     private func open() async {
         guard !active, let key = RayGemini.key() else { return }
-        ready = false; status = "Підключення до Gemini…"; transcript = ""; lastActivity = Date(); active = true
+        ready = false; status = heardWake ? "Фразу розпізнано · підключення…" : "Підключення до Gemini…"; inputID = nil; outputID = nil; inputText = ""; lastActivity = Date(); active = true
         var url = URLComponents(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
         url.queryItems = [URLQueryItem(name: "key", value: key)]
         guard let address = url.url else { endSession(); return }
@@ -203,24 +249,46 @@ import AudioToolbox
                     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
                     if json["setupComplete"] != nil {
                         self.ready = true; self.status = "Рей слухає"
-                        if !self.previewOnly { AudioServicesPlaySystemSound(1104) }
+                        if !self.previewOnly {
+                            self.cue(ready: true)
+                            if self.heardWake {
+                                self.messages.append(RayChatMessage(user: true, text: "Привіт, Рей"))
+                                try await self.send(["realtimeInput": ["text": "Користувач щойно активував тебе фразою «Привіт, Рей». Скажи коротко українською: «Привіт! Я слухаю.»"]], ws)
+                            }
+                        }
                         if self.previewOnly {
                             try await self.send(["realtimeInput": ["text": "Скажи: Привіт! Я Рей, твоя голосова помічниця."]], ws)
                         }
                     }
                     if let server = json["serverContent"] as? [String: Any] {
-                        if server["interrupted"] as? Bool == true { self.player?.stop(); self.player?.play() }
-                        if let tr = server["inputTranscription"] as? [String: Any], let str = tr["text"] as? String {
-                            let words = str.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0 != "рей" }
-                            let command = words.joined(separator: " ")
-                            if ["завершити розмову","закінчити розмову","заверши розмову"].contains(command) { self.endSession(); return }
-                            if ["зроби фото","сфотографуй","зроби знімок"].contains(command) { self.onPhotoCommand?() }
-                            if ["почни запис відео","запиши відео"].contains(command) { self.onVideoCommand?(); return }
+                        if server["interrupted"] as? Bool == true {
+                            self.player?.stop(); self.player?.play()
+                            self.outputID = nil
                         }
-                        if let tr = server["outputTranscription"] as? [String: Any], let str = tr["text"] as? String { self.transcript += str; self.lastActivity = Date() }
+                        if let tr = server["inputTranscription"] as? [String: Any], let str = tr["text"] as? String {
+                            self.appendChunk(str, user: true)
+                            self.inputText += str
+                            if tr["finished"] as? Bool == true {
+                                let words = self.inputText.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0 != "рей" }
+                                let command = words.joined(separator: " ")
+                                self.inputText = ""; self.inputID = nil
+                                if ["завершити розмову","закінчити розмову","заверши розмову"].contains(command) { self.endSession(); return }
+                                if ["зроби фото","сфотографуй","зроби знімок"].contains(command) { self.onPhotoCommand?() }
+                                if ["почни запис відео","запиши відео"].contains(command) { self.onVideoCommand?(); return }
+                            }
+                        }
+                        if let tr = server["outputTranscription"] as? [String: Any], let str = tr["text"] as? String {
+                            self.appendChunk(str, user: false)
+                            self.lastActivity = Date()
+                            if tr["finished"] as? Bool == true { self.outputID = nil }
+                        }
+                        if server["turnComplete"] as? Bool == true {
+                            self.inputID = nil; self.outputID = nil; self.inputText = ""
+                            self.status = "Рей слухає"
+                        }
                         let turn = server["modelTurn"] as? [String: Any]
                         for part in turn?["parts"] as? [[String: Any]] ?? [] {
-                            if let inline = part["inlineData"] as? [String: Any], let mime = inline["mimeType"] as? String, mime.hasPrefix("audio/pcm"), let raw = inline["data"] as? String, let pcm = Data(base64Encoded: raw) { self.play(pcm); self.lastActivity = Date() }
+                            if let inline = part["inlineData"] as? [String: Any], let mime = inline["mimeType"] as? String, mime.hasPrefix("audio/pcm"), let raw = inline["data"] as? String, let pcm = Data(base64Encoded: raw) { self.play(pcm); self.lastActivity = Date(); self.status = "Рей відповідає" }
                         }
                     }
                 } catch {
@@ -261,11 +329,12 @@ import AudioToolbox
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         player?.stop(); player?.play()
+        heardWake = false
         if armed { startRecognition() } else { shutdown() }
     }
     func shutdown() {
         generation = UUID()
-        starting = false; armed = false; active = false; ready = false
+        starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
         receiveTask?.cancel(); receiveTask = nil; framesTask?.cancel(); framesTask = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil

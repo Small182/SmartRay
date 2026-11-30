@@ -88,6 +88,7 @@ struct Dashboard: View {
     @State private var didApplyStartupTab = false
     @State private var tab: RayTab = .home
     @State private var confirmClearHistory = false
+    @State private var confirmClearChat = false
     @State private var requestToDelete: RayEntry?
     @FocusState private var keyboardFocused: Bool
     @State private var availableModels: [String] = RayGemini.defaultModels
@@ -168,6 +169,10 @@ struct Dashboard: View {
             Button("Увімкнути") { liveConsent = true; startChat() }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Після активації голос передаватиметься Gemini. Кадри з увімкненої камери також можуть передаватися, якщо дозволено в параметрах. До активації розпізнавання ключової фрази відбувається локально.") }
+        .confirmationDialog("Очистити чат?", isPresented: $confirmClearChat, titleVisibility: .visible) {
+            Button("Очистити", role: .destructive) { live.shutdown(); live.clearChat() }
+            Button("Скасувати", role: .cancel) {}
+        } message: { Text("Поточну голосову сесію буде завершено, локальні репліки видалено.") }
         .confirmationDialog("Очистити історію запитів?", isPresented: $confirmClearHistory, titleVisibility: .visible) {
             Button("Очистити всю історію", role: .destructive) { model.clearRequestHistory() }
             Button("Скасувати", role: .cancel) {}
@@ -504,6 +509,7 @@ struct Dashboard: View {
     }
 
     private var chat: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(spacing: 20) {
                 VStack(spacing: 16) {
@@ -530,11 +536,24 @@ struct Dashboard: View {
                     Toggle("Камера в чаті", isOn: $liveVision)
                         .disabled(!connected)
                 }.frame(maxWidth: .infinity).rayCard()
-                if !live.transcript.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label("Розмова", systemImage: "text.bubble").font(.headline)
-                        Text(live.transcript).textSelection(.enabled)
-                    }.frame(maxWidth: .infinity, alignment: .leading).rayCard()
+                if !live.messages.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(live.messages) { message in
+                            HStack(alignment: .top) {
+                                if message.user { Spacer(minLength: 36) }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(message.user ? "Ви" : "Рей")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(message.user ? Color.white.opacity(0.85) : Color.secondary)
+                                    Text(message.text).textSelection(.enabled)
+                                        .foregroundStyle(message.user ? Color.white : Color.primary)
+                                }
+                                .padding(12)
+                                .background(message.user ? rayBlue : Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+                                if !message.user { Spacer(minLength: 36) }
+                            }.id(message.id)
+                        }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Текстове запитання").font(.headline)
@@ -546,13 +565,20 @@ struct Dashboard: View {
                 }.rayCard()
             }.padding(20)
         }
+        .onChange(of: live.messages) { _, messages in
+            if let last = messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
+        }
         .background(Color(uiColor: .systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Очистити чат", systemImage: "trash") { confirmClearChat = true }.disabled(live.messages.isEmpty)
+            }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("Готово") { keyboardFocused = false }
             }
+        }
         }
     }
 
