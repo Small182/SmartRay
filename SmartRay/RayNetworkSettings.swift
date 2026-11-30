@@ -61,7 +61,7 @@ struct RayNetworkSettings: View {
         let ports = route.inputs + route.outputs
         audioStatus = ports.contains { [.bluetoothHFP, .bluetoothA2DP, .bluetoothLE].contains($0.portType) } ? "Активне" : "Не активне"
         let monitor = NWPathMonitor()
-        let path = await withCheckedContinuation { (continuation: CheckedContinuation<NWPath, Never>) in
+        let path = await withCheckedContinuation { (continuation: CheckedContinuation<Network.NWPath, Never>) in
             monitor.pathUpdateHandler = { path in
                 monitor.pathUpdateHandler = nil
                 monitor.cancel()
