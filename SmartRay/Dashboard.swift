@@ -920,8 +920,9 @@ struct Dashboard: View {
                 Text("Оптимізована Core ML модель (632 МБ). Small і Base не використовуються; їхні старі файли очищаються після успішного завантаження Turbo.").font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Голосові моделі", value: localAI.speechReady ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
+                Text("Моделі завантажуються на диск без запуску Core ML. Під час першого розпізнавання iPhone підготує модель.").font(.footnote).foregroundStyle(.secondary)
                 if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
-                Button(localAI.speechReady ? "Перевірити Whisper" : "Завантажити Whisper Tiny / Turbo") {
+                Button(localAI.speechReady ? "Перевірити файли Whisper" : "Завантажити / відновити Whisper") {
                     Task { await localAI.prepare() }
                 }.disabled(localAI.preparing || localAI.generating || live.active || live.armed || live.isProcessing)
                 Button("Видалити старі Qwen-моделі", role: .destructive) { localAI.deleteLegacyAI() }

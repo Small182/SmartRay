@@ -24,20 +24,53 @@ enum RayError {
     @Published private(set) var lastInferenceSeconds: Double = 0
     private var whisper: WhisperKit?
     private var wakeWhisper: WhisperKit?
+    private var transcribing = false
+    @Published private(set) var downloadProgress: Double?
     private var lastRoute: (prompt: String, search: Bool)?
     private var lastPhotoAnswer: (key: String, answer: String, date: Date)?
     private static let turboModel = "openai_whisper-large-v3-v20240930_turbo_632MB"
     private static let turboKey = "raySpeechTurboFolder"
+    private static let wakeKey = "rayWakeModelFolder"
+    private static let wakeModel = "openai_whisper-tiny"
 
     private init() {
         configured = RayCloud.ready
         refreshSpeech()
     }
+    private static func modelFolder(for key: String) -> URL? {
+        guard let relative = UserDefaults.standard.string(forKey:key) else { return nil }
+        let root = directory.standardizedFileURL
+        let folder = root.appendingPathComponent(relative).standardizedFileURL
+        guard folder.path.hasPrefix(root.path + "/") else { return nil }
+        return folder
+    }
+    private static func completeModel(_ folder: URL, wake: Bool) -> Bool {
+        let fm = FileManager.default
+        let expected = wake ? wakeModel : turboModel
+        guard folder.lastPathComponent == expected else { return false }
+        let names = wake ? ["MelSpectrogram","AudioEncoder","TextDecoder"] : ["MelSpectrogram","AudioEncoder","TextDecoder","TextDecoderContextPrefill"]
+        for name in names {
+            let component = folder.appendingPathComponent(name + ".mlmodelc")
+            guard let files = fm.enumerator(at:component,includingPropertiesForKeys:[.isRegularFileKey,.fileSizeKey]) else { return false }
+            var size: Int64 = 0
+            for case let file as URL in files {
+                guard let values = try? file.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]), values.isRegularFile == true else { continue }
+                size += Int64(values.fileSize ?? 0)
+            }
+            if size == 0 { return false }
+        }
+        guard fm.fileExists(atPath:folder.appendingPathComponent("config.json").path),
+              fm.fileExists(atPath:folder.appendingPathComponent("generation_config.json").path) else { return false }
+        let bytes = (fm.enumerator(at:folder,includingPropertiesForKeys:[.isRegularFileKey,.fileSizeKey])?.allObjects as? [URL] ?? []).reduce(Int64(0)) { total, file in
+            let values = try? file.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+            return total + (values?.isRegularFile == true ? Int64(values?.fileSize ?? 0) : 0)
+        }
+        return bytes >= (wake ? 70_000_000 : 630_000_000)
+    }
     private func refreshSpeech() {
-        let keys = ["rayWakeModelFolder", Self.turboKey]
-        speechReady = keys.allSatisfy { key in
-            guard let path = UserDefaults.standard.string(forKey: key) else { return false }
-            return FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent(path).path)
+        speechReady = [true,false].allSatisfy { wake in
+            guard let folder = Self.modelFolder(for:wake ? Self.wakeKey : Self.turboKey) else { return false }
+            return Self.completeModel(folder,wake:wake)
         }
     }
     func saveRouter(token:String, chat:String, vision:String, fallback:Bool) {
@@ -79,48 +112,82 @@ enum RayError {
         try root.setResourceValues(values)
     }
 
-    private func loadWhisper(wake: Bool = false, download: Bool = false) async throws -> WhisperKit {
+    // Download the files without instantiating WhisperKit or loading Core ML weights.
+    // The download cache is separate from the resident speech engine.
+    private func downloadWhisper(wake: Bool) async throws {
+        let name = wake ? Self.wakeModel : Self.turboModel
+        let key = wake ? Self.wakeKey : Self.turboKey
+        if let folder = Self.modelFolder(for:key), Self.completeModel(folder,wake:wake) { return }
+        let base = Self.directory.appendingPathComponent("whisper")
+        let folder = try await WhisperKit.download(variant:name,downloadBase:base,useBackgroundSession:true)
+        try Task.checkCancellation()
+        guard Self.completeModel(folder,wake:wake) else {
+            throw RayError.failure("Файли Whisper неповні. Натисни «Відновити завантаження» або видали голосові моделі й завантаж знову.")
+        }
+        let root = Self.directory.standardizedFileURL.path
+        let path = folder.standardizedFileURL.path
+        guard path.hasPrefix(root + "/") else { throw RayError.failure("Whisper: неправильний шлях до моделі.") }
+        // Apply file protection to each completed model before saving its ready marker.
+        try? FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:path)
+        if let files = FileManager.default.enumerator(at:folder,includingPropertiesForKeys:nil) {
+            for case let file as URL in files {
+                try? FileManager.default.setAttributes([.protectionKey:FileProtectionType.completeUntilFirstUserAuthentication],ofItemAtPath:file.path)
+            }
+        }
+        UserDefaults.standard.set(String(path.dropFirst(root.count + 1)),forKey:key)
+    }
+    private func loadWhisper(wake: Bool = false) async throws -> WhisperKit {
         if wake, let wakeWhisper { return wakeWhisper }
         if !wake, let whisper { return whisper }
-        let name = wake ? "openai_whisper-tiny" : Self.turboModel
-        let key = wake ? "rayWakeModelFolder" : Self.turboKey
-        let folder = UserDefaults.standard.string(forKey: key).map { Self.directory.appendingPathComponent($0).path }
-        if !download && (folder == nil || !FileManager.default.fileExists(atPath: folder!)) {
-            throw RayError.failure("Локальна модель мовлення відсутня. Завантаж моделі в параметрах.")
+        // Keep only the currently used model resident in memory.
+        if wake, let engine = whisper {
+            whisper = nil
+            await engine.unloadModels()
+        } else if !wake, let engine = wakeWhisper {
+            wakeWhisper = nil
+            await engine.unloadModels()
+        }
+        try Task.checkCancellation()
+        let name = wake ? Self.wakeModel : Self.turboModel
+        let key = wake ? Self.wakeKey : Self.turboKey
+        guard let folder = Self.modelFolder(for:key), Self.completeModel(folder,wake:wake) else {
+            throw RayError.failure("Локальна модель мовлення відсутня або неповна. Віднови завантаження у параметрах.")
         }
         let base = Self.directory.appendingPathComponent("whisper")
-        let compute = ModelComputeOptions(melCompute: .cpuOnly, audioEncoderCompute: .cpuAndNeuralEngine, textDecoderCompute: .cpuAndNeuralEngine)
-        let existingFolder = folder.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-        let engine = try await WhisperKit(WhisperKitConfig(model: name, downloadBase: base, modelFolder: existingFolder, tokenizerFolder: base, computeOptions: compute, verbose: false, prewarm: false, load: true, download: download))
-        if let path = engine.modelFolder?.path, path.hasPrefix(Self.directory.path + "/") {
-            UserDefaults.standard.set(String(path.dropFirst(Self.directory.path.count + 1)), forKey: key)
+        let compute = ModelComputeOptions(melCompute:.cpuOnly,audioEncoderCompute:.cpuAndNeuralEngine,textDecoderCompute:.cpuAndNeuralEngine)
+        let engine = try await WhisperKit(WhisperKitConfig(model:name,downloadBase:base,modelFolder:folder.path,tokenizerFolder:base,computeOptions:compute,verbose:false,prewarm:false,load:false,download:false))
+        // One component at a time during first Core ML specialization.
+        let warmKey = wake ? "rayWakePrewarmedV1" : "rayTurboPrewarmedV1"
+        if !UserDefaults.standard.bool(forKey:warmKey) {
+            status = wake ? "Підготовка Whisper Tiny…" : "Перша підготовка Whisper Turbo…"
+            try await engine.prewarmModels()
+            UserDefaults.standard.set(true,forKey:warmKey)
         }
+        try Task.checkCancellation()
+        try await engine.loadModels()
         if wake { wakeWhisper = engine } else { whisper = engine }
         return engine
     }
 
     func prepare() async {
-        guard !preparing, !generating else { return }
-        preparing = true; speechReady = false
-        defer { preparing = false }
+        guard !preparing, !generating, !transcribing else { return }
+        preparing = true
+        defer { preparing = false; downloadProgress = nil }
         do {
+            if let engine = whisper { whisper = nil; await engine.unloadModels() }
+            if let engine = wakeWhisper { wakeWhisper = nil; await engine.unloadModels() }
             try Self.makeDirectory()
             status = "Завантаження Whisper Tiny для активації…"
-            _ = try await loadWhisper(wake: true, download: true)
-            wakeWhisper = nil
+            downloadProgress = 0
+            try await downloadWhisper(wake:true)
             status = "Завантаження Whisper Large V3 Turbo (632 МБ)…"
-            _ = try await loadWhisper(download: true)
-            // Files must remain readable after the first device unlock, including when locked again.
-            if let files = FileManager.default.enumerator(at: Self.directory, includingPropertiesForKeys: nil) {
-                for case let url as URL in files {
-                    try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
-                }
-            }
-            whisper = nil; wakeWhisper = nil
+            downloadProgress = 0.5
+            try await downloadWhisper(wake:false)
+            downloadProgress = 1
             refreshSpeech()
             if speechReady { removeLegacySpeech() }
-            status = speechReady ? "Whisper Tiny + Large V3 Turbo готові" : "Не вдалося знайти завантажені голосові моделі"
-        } catch { whisper = nil; wakeWhisper = nil; refreshSpeech(); status = error.localizedDescription }
+            status = speechReady ? "Whisper Tiny + Large V3 Turbo завантажено. Ініціалізація під час першого використання." : "Не вдалося знайти повні голосові моделі"
+        } catch { refreshSpeech(); status = error.localizedDescription }
     }
 
     private func removeLegacySpeech() {
@@ -142,7 +209,7 @@ enum RayError {
         }
     }
     func removeModels() {
-        guard !preparing, !generating else { return }
+        guard !preparing, !generating, !transcribing else { return }
         releaseCache()
         whisper = nil; wakeWhisper = nil
         do {
@@ -154,12 +221,17 @@ enum RayError {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             UserDefaults.standard.removeObject(forKey: "rayLargeAI")
+            UserDefaults.standard.removeObject(forKey:"rayWakePrewarmedV1")
+            UserDefaults.standard.removeObject(forKey:"rayTurboPrewarmedV1")
             status = "Моделі видалено"
         } catch { status = error.localizedDescription }
     }
 
     func transcribe(_ pcm: Data, wake: Bool = false) async throws -> String {
         guard speechReady, !preparing else { throw RayError.failure("Спочатку завантаж Whisper у налаштуваннях.") }
+        guard !transcribing else { throw RayError.failure("Whisper уже обробляє звук.") }
+        transcribing = true
+        defer { transcribing = false }
         let engine = try await loadWhisper(wake: wake)
         var samples: [Float] = pcm.withUnsafeBytes { raw in
             (0..<(raw.count/2)).map { Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: $0*2, as: Int16.self))) / 32768 }
