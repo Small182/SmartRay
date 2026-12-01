@@ -127,6 +127,12 @@ struct Dashboard: View {
             }
             .preferredColorScheme(.light)
         }
+        .onChange(of: model.available) { _, available in
+            if available && model.registered && model.touchActivation && model.sessionState == .idle { model.connect() }
+        }
+        .onChange(of: model.registered) { _, registered in
+            if registered && model.available && model.touchActivation && model.sessionState == .idle { model.connect() }
+        }
         .onChange(of: liveWake) { _, enabled in
             guard screenshotMode == nil else { return }
             if enabled {
@@ -164,6 +170,7 @@ struct Dashboard: View {
             }
             if screenshotMode == nil && !didStartAssistant {
                 didStartAssistant = true
+                if model.available && model.registered && model.touchActivation && model.sessionState == .idle { model.connect() }
                 if liveConsent && localAI.ready { startChat(waitForWake: liveWake) }
             }
             #if DEBUG
@@ -549,7 +556,7 @@ struct Dashboard: View {
             } else {
                 voiceStage
             }
-            chatControls
+            if !keyboardFocused { chatControls }
         }
         .background(Color.white.ignoresSafeArea())
         .foregroundStyle(Color.black)
@@ -603,7 +610,8 @@ struct Dashboard: View {
                 VStack(spacing: 16) {
                     Spacer(minLength: 0)
                     RayWaveOrb(
-                        mode: live.speechPaused ? .idle : live.speaking ? .speaking : live.isProcessing || live.starting ? .thinking : live.active ? .listening : live.armed ? .standby : .idle
+                        mode: live.speechPaused ? .idle : live.speaking ? .speaking : live.isProcessing || live.starting ? .thinking : live.active ? .listening : live.armed ? .standby : .idle,
+                        level: live.microphoneLevel
                     )
                     .frame(width: min(geo.size.width * 0.69, 280), height: min(geo.size.width * 0.69, 280))
                     .accessibilityHidden(true)
@@ -620,7 +628,7 @@ struct Dashboard: View {
                                 .font(.subheadline.weight(.medium))
                         }.buttonStyle(.bordered)
                     }
-                    if let last = live.messages.last, !last.user {
+                    if let last = live.messages.last {
                         Text(last.text.components(separatedBy: "\n\nДжерела:\n").first ?? last.text)
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
                             .multilineTextAlignment(.center)
@@ -653,10 +661,11 @@ struct Dashboard: View {
                                 }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 11)
-                            .background(message.user ? Color.black : Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
+                            .background(message.user ? rayBlue : Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
                             if !message.user { Spacer(minLength: 40) }
                         }.id(message.id)
                             .contextMenu {
+                                Button("Копіювати", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                                 Button("Видалити", systemImage: "trash", role: .destructive) { live.deleteMessage(message.id) }
                             }
                     }

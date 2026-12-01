@@ -24,6 +24,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published var status = "Вимкнено"
     @Published var transcript = ""
     @Published private(set) var timing = "—"
+    @Published private(set) var microphoneLevel: Double = 0
+    private var lastMeterUpdate = Date.distantPast
     private static var chatURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SmartRayChat.json")
     }
@@ -369,6 +371,20 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             return
         }
         guard active, ready else { return }
+        if Date().timeIntervalSince(lastMeterUpdate) >= 0.085 {
+            lastMeterUpdate = Date()
+            let rms = pcm.withUnsafeBytes { raw -> Double in
+                let n = raw.count / 2
+                guard n > 0 else { return 0 }
+                var sum = 0.0
+                for i in stride(from: 0, to: n, by: 4) {
+                    let v = Double(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768
+                    sum += v * v
+                }
+                return sqrt(sum / Double(max(1, (n + 3) / 4)))
+            }
+            microphoneLevel = localBusy ? 0 : min(1, rms * 12)
+        }
         if voiced { lastActivity = Date() }
         acceptLocal(pcm, voiced: voiced)
     }
@@ -662,6 +678,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if !speechPaused && !player.isPlaying { player.play() }
     }
     private func endSession() {
+        microphoneLevel = 0
         localTask?.cancel(); localTask = nil; localBusy = false
         localSpeaker.stopSpeaking(at: .immediate)
         localWAVPlayer?.stop(); localWAVPlayer = nil
@@ -678,6 +695,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         if armed { startRecognition() } else { shutdown() }
     }
     func shutdown() {
+        microphoneLevel = 0
         RayLocalAI.shared.releaseCache()
         if !RayActions.shared.needsOpen { RayActions.shared.cancelPending() }
         persistChat()

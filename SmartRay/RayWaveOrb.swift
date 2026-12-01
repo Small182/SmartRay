@@ -4,6 +4,7 @@ import SwiftUI
 struct RayWaveOrb: View {
     enum Mode { case idle, standby, listening, thinking, speaking }
     var mode: Mode
+    var level: Double = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -20,14 +21,14 @@ struct RayWaveOrb: View {
         switch mode {
         case .idle: return 0.055
         case .standby: return 0.085
-        case .listening: return 0.12
+        case .listening: return 0.09 + min(1, max(0, level)) * 0.16
         case .thinking: return 0.15
         case .speaking: return 0.20
         }
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || scenePhase != .active || mode == .idle)) { timeline in
             let t = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 600)
             Canvas { context, size in
                 let d = min(size.width, size.height)
