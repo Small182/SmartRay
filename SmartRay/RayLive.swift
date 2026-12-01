@@ -64,6 +64,17 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private var outputID: UUID?
     private var inputText = ""
     private var mutedUntil = Date.distantPast
+    private var lastSpokenEcho: (text: String, at: Date)?
+    private static func voiceWords(_ text: String) -> String {
+        text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator:" ")
+    }
+    private func discardVoice(_ text: String) -> Bool {
+        let clean = Self.voiceWords(text)
+        guard !clean.isEmpty else { return true }
+        if ["субтитри створив dima torzok","субтитри додав dima torzok","субтитри зробив dima torzok","субтитри підготував dima torzok","subtitles by the amara org community","thanks for watching","thank you for watching","дякую за перегляд","продовження слідує"].contains(clean) { return true }
+        if let echo = lastSpokenEcho, Date().timeIntervalSince(echo.at) < 4, clean.split(separator:" ").count >= 3, clean == echo.text { return true }
+        return false
+    }
     private func appendChunk(_ text: String, user: Bool) {
         guard !text.isEmpty, !previewOnly else { return }
         let id = user ? inputID : outputID
@@ -515,7 +526,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     if let pcm { question = try await RayLocalAI.shared.transcribe(pcm) }
                     speechTime = Date().timeIntervalSince(began)
                     try Task.checkCancellation()
+                    question = question.trimmingCharacters(in:.whitespacesAndNewlines)
                     guard self.generation == id, !question.isEmpty else { return }
+                    if pcm != nil && self.discardVoice(question) { return }
                     let history = self.messages
                     self.messages.append(RayChatMessage(user: true, text: question))
                     let command = question.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0 != "рей" }.joined(separator: " ")
@@ -573,6 +586,8 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     if remaining.hasPrefix(earlyText) { remaining = String(remaining.dropFirst(earlyText.count)).trimmingCharacters(in: .whitespacesAndNewlines) }
                 }
                 try await self.speakLocalReply(remaining, generation: id)
+                self.lastSpokenEcho = (Self.voiceWords(RayReply.spoken(answer)),Date())
+                self.mutedUntil = max(self.mutedUntil,Date().addingTimeInterval(0.35))
                 if preview { self.shutdown() }
             } catch is CancellationError {} catch {
                 guard self.generation == id else { return }
@@ -696,6 +711,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     }
     func shutdown() {
         microphoneLevel = 0
+        lastSpokenEcho = nil
         RayLocalAI.shared.releaseCache()
         if !RayActions.shared.needsOpen { RayActions.shared.cancelPending() }
         persistChat()

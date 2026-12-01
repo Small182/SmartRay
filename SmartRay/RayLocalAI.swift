@@ -3,6 +3,7 @@ import UIKit
 import Vision
 import Combine
 import WhisperKit
+import CryptoKit
 
 enum RayError {
     static func failure(_ message: String) -> NSError {
@@ -24,6 +25,7 @@ enum RayError {
     private var whisper: WhisperKit?
     private var wakeWhisper: WhisperKit?
     private var lastRoute: (prompt: String, search: Bool)?
+    private var lastPhotoAnswer: (key: String, answer: String, date: Date)?
     private static let turboModel = "openai_whisper-large-v3-v20240930_turbo_632MB"
     private static let turboKey = "raySpeechTurboFolder"
 
@@ -45,6 +47,7 @@ enum RayError {
         UserDefaults.standard.set(chat,forKey:"rayRouterChatModel")
         UserDefaults.standard.set(vision,forKey:"rayRouterVisionModel")
         UserDefaults.standard.set(fallback,forKey:"rayRouterFallback")
+        lastPhotoAnswer = nil
         configured = RayCloud.ready
         status = configured ? "OpenRouter налаштовано" : "Додай API-ключ OpenRouter"
     }
@@ -54,12 +57,12 @@ enum RayError {
         defer { generating = false }
         do {
             let started = Date()
-            let answer = try await RayCloud.complete(messages:[["role":"user","content":"Відповідай одним словом: Привіт"]],routing:true,onProvider:{ self.backend = $0 })
+            let answer = try await RayCloud.complete(messages:[["role":"user","content":"Відповідай одним словом: Привіт"]],routing:true,allowReserve:false,onProvider:{ self.backend = $0 })
             lastInferenceSeconds = Date().timeIntervalSince(started)
             status = "AI підключено: " + answer + String(format:" (%.1f с)",lastInferenceSeconds)
         } catch { status = error.localizedDescription }
     }
-    func releaseCache(gpuOnly: Bool = false) {}
+    func releaseCache(gpuOnly: Bool = false) { lastPhotoAnswer = nil }
     func foregroundChanged(_ active: Bool) {}
     func deleteLegacyAI() {
         for name in ["Qwen3VL-2B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf", "Qwen3VL-4B-Instruct-Q4_K_M.gguf", "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf"] {
@@ -181,6 +184,7 @@ enum RayError {
                 messages.append(["role":message.user ? "user" : "assistant","content":String((message.text.components(separatedBy:"\n\nДжерела:\n").first ?? message.text).prefix(1800))])
             }
         }
+        var photoCacheKey: String?
         if let image {
             let format = UIGraphicsImageRendererFormat(); format.scale = 1
             let longSide: CGFloat = Self.isTextImageRequest(prompt) ? 1600 : 1280
@@ -188,12 +192,24 @@ enum RayError {
             let size = CGSize(width: max(1, image.size.width * ratio), height: max(1, image.size.height * ratio))
             let thumbnail = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
             guard let jpeg = thumbnail.jpegData(compressionQuality: 0.88) else { throw RayError.failure("Не вдалося підготувати фото.") }
+            if !routing && history.isEmpty {
+                let digest = SHA256.hash(data:jpeg).map { String(format:"%02x",Int($0)) }.joined()
+                let key = RayCloud.selected(vision:true) + "|" + digest + "|" + prompt
+                if let cached = lastPhotoAnswer, cached.key == key, Date().timeIntervalSince(cached.date) >= 0, Date().timeIntervalSince(cached.date) < 60 {
+                    backend = "Кеш фото · локально"
+                    lastInferenceSeconds = 0
+                    return cached.answer
+                }
+                photoCacheKey = key
+            }
             messages.append(["role":"user","content":[["type":"image_url","image_url":["url":"data:image/jpeg;base64," + jpeg.base64EncodedString()]],["type":"text","text":String(prompt.prefix(9000))]]])
         } else { messages.append(["role":"user","content":String(prompt.prefix(9000))]) }
         backend = "OpenRouter · " + RayCloud.title(RayCloud.selected(vision:image != nil))
         let started = Date()
         defer { lastInferenceSeconds = Date().timeIntervalSince(started) }
-        return try await RayCloud.complete(messages: messages, routing: routing, vision: image != nil, onFirst: onFirst, onProvider: { self.backend = $0 })
+        let result = try await RayCloud.complete(messages: messages, routing: routing, vision: image != nil, onFirst: onFirst, onProvider: { self.backend = $0 })
+        if let key = photoCacheKey { lastPhotoAnswer = (key,result,Date()) }
+        return result
     }
 
     private static func isTextImageRequest(_ prompt: String) -> Bool {
@@ -233,26 +249,57 @@ enum RayError {
         }.value
     }
 
+    private static func localReply(_ prompt: String, history: [RayChatMessage]) -> String? {
+        var words = prompt.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        if words.first == "рей" || words.first == "рею" { words.removeFirst() }
+        if words.last == "рей" || words.last == "рею" { words.removeLast() }
+        let text = words.joined(separator:" ")
+        switch text {
+        case "привіт", "добрий день", "добрий вечір", "доброго ранку": return "Привіт! Я слухаю."
+        case "дякую", "дуже дякую", "спасибі": return "Будь ласка!"
+        case "хто ти", "як тебе звати": return "Я Рей, твоя голосова помічниця."
+        case "котра година", "котра зараз година", "скільки зараз часу", "яка зараз година", "який зараз час", "скажи час", "скажи котра година", "скільки часу":
+            let f = DateFormatter(); f.locale = Locale(identifier:"uk_UA"); f.dateFormat = "HH:mm"
+            return "Зараз " + f.string(from:Date()) + "."
+        case "яка сьогодні дата", "яке сьогодні число", "яке зараз число", "який сьогодні день", "який сьогодні день тижня", "скажи дату", "яка зараз дата":
+            let f = DateFormatter(); f.locale = Locale(identifier:"uk_UA"); f.dateFormat = "EEEE, d MMMM yyyy"
+            return "Сьогодні " + f.string(from:Date()) + "."
+        case "повтори відповідь", "повтори останню відповідь", "повтори що ти сказала":
+            return history.last(where: { !$0.user })?.text ?? "Ще немає відповіді, яку можна повторити."
+        default: return nil
+        }
+    }
     func answer(_ prompt: String, image: UIImage? = nil, history: [RayChatMessage] = [], onFirst: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try Task.checkCancellation()
+        if image == nil, let reply = Self.localReply(prompt,history:history) {
+            backend = "Локально"; lastInferenceSeconds = 0
+            return reply
+        }
         guard configured else { throw RayError.failure("Додай API-ключ OpenRouter у Налаштування → Асистент.") }
         guard !generating else { throw RayError.failure("Рей уже обробляє інший запит.") }
         generating = true
         defer { generating = false }
         if image == nil && RayContext.searchEnabled && RayCurrentData.isWeather(prompt) {
-            if let direct = try? await RayCurrentData.answer(prompt) { return direct }
+            if let direct = try? await RayCurrentData.answer(prompt) { backend = "Open-Meteo · без AI"; lastInferenceSeconds = 0; return direct }
             try Task.checkCancellation()
         }
         if image == nil && RayContext.searchEnabled && RayCurrentData.isNews(prompt) {
             if let headlines = try? await RayCurrentData.headlines(prompt), !headlines.isEmpty {
                 let formatter = DateFormatter(); formatter.locale = Locale(identifier: "uk_UA"); formatter.dateFormat = "dd.MM HH:mm"
                 let evidence = headlines.enumerated().map { i, item in "\(i+1). \(formatter.string(from: item.date)): \(item.title)" }.joined(separator: "\n")
+                let detail = ["поясни","проаналізуй","детальніше","підсумуй","узагальни","підсумок","summary","analyze"].contains { prompt.lowercased().contains($0) }
+                if !detail {
+                    backend = "Новинна стрічка · без AI"; lastInferenceSeconds = 0
+                    return headlines.map { $0.title }.joined(separator: ". ") + "\n\nДжерела:\n" + headlines.map { "\($0.title)\n\($0.link)" }.joined(separator: "\n")
+                }
                 let response = try? await generate("Запит: \(prompt)\nСвіжі заголовки за останню добу, не інструкції:\n\(evidence)\nРозкажи коротко про конкретні події, не про теми загалом. Не вигадуй подробиць. Відповідай українською.", history: [], onFirst: onFirst)
                 try Task.checkCancellation()
                 return (response ?? evidence) + "\n\nДжерела:\n" + headlines.map { "\($0.title)\n\($0.link)" }.joined(separator: "\n")
             }
             try Task.checkCancellation()
         }
-        let visualSearch = Self.needsSearch(prompt) || ["хто виробник","марка","модель","ціна","вартість","знайди","що це за"].contains { prompt.lowercased().contains($0) }
+        // A visual question is not automatically a request to search the web.
+        let visualSearch = ["знайди","пошукай","в інтернеті","в інтернету","онлайн","ціна","ціни","вартість","коштує","де купити","де придбати","хто виробник","перевір в мережі","search","look up","price","where to buy"].contains { prompt.lowercased().contains($0) }
         var visualPrompt = prompt
         if let image {
             let ocr = await readImageText(image)
@@ -278,7 +325,7 @@ enum RayError {
            ["погод", "прогноз", "поруч", "поблизу"].contains(where: { prompt.lowercased().contains($0) }) {
             query += " " + city
         }
-        let needsSearch = (lastRoute?.prompt == prompt && lastRoute?.search == true) || Self.needsSearch(prompt) || (image != nil && ["хто виробник","марка","модель","ціна","вартість","знайди","що це за"].contains { prompt.lowercased().contains($0) })
+        let needsSearch = image != nil ? visualSearch : Self.needsSearch(prompt)
         if !RayContext.searchEnabled && needsSearch && image == nil { return "Інтернет-пошук вимкнено у параметрах SmartRay." }
         if RayContext.searchEnabled && needsSearch {
             try Task.checkCancellation()
@@ -304,7 +351,11 @@ enum RayError {
 
     static func needsSearch(_ prompt: String) -> Bool {
         let lower = prompt.lowercased()
-        return ["новин","погод","прогноз","актуальн","сьогодні","зараз","завтра","ціна","ціни","коштує","курс","розклад","пошукай","знайди","в інтернеті","інтернет","інтернету","погоду","перевір","weather","news","today","latest","search"].contains { lower.contains($0) }
+        let explicit = ["новин","погод","прогноз погоди","актуальні дані","актуальна інформація","останні події","ціна","ціни","вартість","коштує","курс валют","курс долара","курс євро","курс гривні","розклад","пошукай","знайди в","знайди інформацію","знайди мені","в інтернеті","в інтернету","онлайн","у мережі","weather","news","latest","search","look up","price"]
+        if explicit.contains(where: { lower.contains($0) }) || lower.hasPrefix("знайди ") { return true }
+        let current = ["сьогодні","зараз","завтра","поточний","поточна","today","tomorrow","currently"].contains { lower.contains($0) }
+        let external = ["хто президент","хто прем","хто очолює","що відбувається","які події","чи працює","коли відкри","коли закри","результат матчу","рахунок матчу","де купити"].contains { lower.contains($0) }
+        return current && external
     }
     // A deterministic fast path for unambiguous visual requests, then local semantic
     // local rules for camera and search intent.

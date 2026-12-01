@@ -79,6 +79,7 @@ struct Dashboard: View {
     @State private var routerChat = RayCloud.chatModel
     @State private var routerVision = RayCloud.visionModel
     @State private var routerFallback = false
+    @AppStorage("rayRequestBudget") private var requestBudget = 45
     @State private var azureKey = ""
     @State private var azureStatus = ""
     @AppStorage("azureSpeechRegion") private var azureRegion = ""
@@ -900,6 +901,18 @@ struct Dashboard: View {
                 Button("Перевірити чат (1 запит)") { Task { await localAI.testConnection() } }
                     .disabled(!localAI.configured || localAI.generating || live.isProcessing)
                 LabeledContent("API",value:localAI.configured ? "Налаштовано" : "Не налаштовано")
+                Picker("Бюджет запитів за 24 год", selection:$requestBudget) {
+                    ForEach(RayCloud.budgetOptions,id:\.self) { count in Text("\(count)").tag(count) }
+                }
+                TimelineView(.periodic(from:.now,by:15)) { _ in
+                    VStack(alignment:.leading,spacing:6) {
+                        LabeledContent("Витрачено на пристрої", value:"\(RayCloud.used24h) / \(RayCloud.dailyBudget)")
+                        ProgressView(value:Double(min(RayCloud.used24h,RayCloud.dailyBudget)),total:Double(RayCloud.dailyBudget))
+                        LabeledContent("Залишок бюджету", value:"\(max(0,RayCloud.dailyBudget - RayCloud.used24h))")
+                        if RayCloud.cooldownSeconds > 0 { Text("Пауза OpenRouter: \(RayCloud.cooldownSeconds) с").foregroundStyle(.orange).font(.footnote) }
+                    }
+                }
+                Text("Лічильник локальний: за останні 24 години, включно з невдалими спробами. Не враховує чат OpenRouter та інші пристрої. 45 запитів залишають запас у 5 від базового ліміту 50.").font(.footnote).foregroundStyle(.secondary)
                 Text("Голос розпізнається на iPhone. Текст, контекст і фото за запитом передаються налаштованому провайдеру.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: "Large V3 Turbo")
