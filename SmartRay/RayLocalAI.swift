@@ -19,7 +19,7 @@ enum RayError {
     @Published private(set) var speechReady = false
     @Published private(set) var configured = false
     var ready: Bool { configured && speechReady }
-    @Published private(set) var backend = "Z.ai"
+    @Published private(set) var backend = "Cloudflare"
     @Published private(set) var lastInferenceSeconds: Double = 0
     private var whisper: WhisperKit?
     private var wakeWhisper: WhisperKit?
@@ -28,7 +28,7 @@ enum RayError {
     private static let turboKey = "raySpeechTurboFolder"
 
     private init() {
-        configured = !(RayZAI.key() ?? "").isEmpty
+        configured = RayCloud.ready
         refreshSpeech()
     }
     private func refreshSpeech() {
@@ -38,20 +38,23 @@ enum RayError {
             return FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent(path).path)
         }
     }
-    func saveKey(_ value: String) {
+    func saveCloud(account:String, token:String, reserve:String, useReserve:Bool) {
         guard !generating else { return }
-        if RayZAI.store(value) {
-            configured = !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            status = configured ? "Ключ збережено" : "Ключ видалено"
-        } else { status = "Не вдалося зберегти ключ у Keychain" }
+        let id = account.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard id.isEmpty || RayCloud.validAccount(id) else { status = "Account ID має містити 32 шістнадцяткові символи."; return }
+        guard RayCloud.save("cloudflare",token), RayCloud.save("openrouter",reserve) else { status = "Помилка Keychain"; return }
+        UserDefaults.standard.set(id,forKey:"rayCloudflareAccount")
+        UserDefaults.standard.set(useReserve,forKey:"rayOpenRouterEnabled")
+        configured = RayCloud.ready
+        status = configured ? "Налаштування AI збережено" : "Додай Account ID та API-токен"
     }
     func testConnection() async {
         guard configured, !generating else { return }
         generating = true
         defer { generating = false }
         do {
-            let reply = try await RayZAI.complete(messages: [["role":"user","content":"Відповідай одним словом: Привіт"]], routing: true)
-            status = "Z.ai підключено: " + reply
+            let answer = try await RayCloud.complete(messages:[["role":"user","content":"Відповідай одним словом: Привіт"]],routing:true)
+            status = "AI підключено: " + answer
         } catch { status = error.localizedDescription }
     }
     func releaseCache(gpuOnly: Bool = false) {}
@@ -185,10 +188,10 @@ enum RayError {
             guard let jpeg = thumbnail.jpegData(compressionQuality: 0.88) else { throw RayError.failure("Не вдалося підготувати фото.") }
             messages.append(["role":"user","content":[["type":"image_url","image_url":["url":"data:image/jpeg;base64," + jpeg.base64EncodedString()]],["type":"text","text":String(prompt.prefix(9000))]]])
         } else { messages.append(["role":"user","content":String(prompt.prefix(9000))]) }
-        backend = image == nil ? "Z.ai · Flash (4.7 / 4.5)" : RayZAI.visionModel
+        backend = "Cloudflare · Gemma 4 26B"
         let started = Date()
         defer { lastInferenceSeconds = Date().timeIntervalSince(started) }
-        return try await RayZAI.complete(messages: messages, vision: image != nil, routing: routing, onFirst: onFirst)
+        return try await RayCloud.complete(messages: messages, routing: routing, onFirst: onFirst, onProvider: { self.backend = $0 })
     }
 
     private static func isTextImageRequest(_ prompt: String) -> Bool {
@@ -229,7 +232,7 @@ enum RayError {
     }
 
     func answer(_ prompt: String, image: UIImage? = nil, history: [RayChatMessage] = [], onFirst: (@Sendable (String) -> Void)? = nil) async throws -> String {
-        guard configured else { throw RayError.failure("Додай API-ключ Z.ai в Налаштування → Асистент.") }
+        guard configured else { throw RayError.failure("Налаштуй Cloudflare AI в Налаштування → Асистент.") }
         guard !generating else { throw RayError.failure("Рей уже обробляє інший запит.") }
         generating = true
         defer { generating = false }
@@ -302,7 +305,7 @@ enum RayError {
         return ["новин","погод","прогноз","актуальн","сьогодні","зараз","завтра","ціна","ціни","коштує","курс","розклад","пошукай","знайди","в інтернеті","інтернет","інтернету","погоду","перевір","weather","news","today","latest","search"].contains { lower.contains($0) }
     }
     // A deterministic fast path for unambiguous visual requests, then local semantic
-    // classification for natural paraphrases using the configured Z.ai Flash model.
+    // local rules for camera and search intent.
     func requiresNewImage(_ prompt: String, history: [RayChatMessage] = []) async throws -> Bool {
         lastRoute = (prompt, false)
         let lower = prompt.lowercased()
@@ -313,12 +316,8 @@ enum RayError {
         guard configured, !generating else { return false }
         // Obvious nonvisual requests need no second inference.
         if RayCurrentData.isWeather(prompt) || RayCurrentData.isNews(prompt) || Self.needsSearch(prompt) && !["цей предмет","ця річ","переді мною","на фото","на знімку","в руках"].contains(where: { lower.contains($0) }) { return false }
-        generating = true
-        defer { generating = false }
-        let context = history.suffix(2).map { "\($0.user ? "User" : "Assistant"): \($0.text.prefix(250))" }.joined(separator: "\n")
-        guard let result = try? await generate("Previous conversation (context only):\n\(context)\nCurrent user request: \(prompt)\nChoose CAMERA, SEARCH or TEXT.", routing: true) else { try Task.checkCancellation(); return false }
-        let route = result.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).uppercased()
-        lastRoute = (prompt, route == "SEARCH")
-        return route == "CAMERA"
+        let visible = ["що це за предмет","що це за пристрій","прочитай цей","прочитай напис","переклади напис","подивись","на фото","на знімку","переді мною","в руках","ця річ","цей предмет"].contains { lower.contains($0) }
+        lastRoute = (prompt, Self.needsSearch(prompt))
+        return visible
     }
 }

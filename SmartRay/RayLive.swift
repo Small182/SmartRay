@@ -213,7 +213,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         status = "Підключення…"
         heardWake = false
         guard RayLocalAI.shared.ready, !RayLocalAI.shared.preparing else {
-            status = "Налаштуй Z.ai та завантаж Whisper у Налаштування → Асистент."; return
+            status = "Налаштуй AI та завантаж Whisper у Налаштування → Асистент."; return
         }
         useWake = wake; frameProvider = frame; previewOnly = preview
         if !preview {
@@ -395,7 +395,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     private func openLocal() {
         active = true; ready = true
         lastActivity = Date()
-        serviceName = "SmartRay · Z.ai"
+        serviceName = "SmartRay · AI"
         idleTask?.cancel()
         idleTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -510,7 +510,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     answer = "Привіт! Я слухаю."
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 } else if !preview {
-                    self.status = pcm == nil ? "Рей думає · Z.ai" : "Розпізнавання мовлення…"
+                    self.status = pcm == nil ? "Рей думає · AI" : "Розпізнавання мовлення…"
                     var question = prompt ?? ""
                     if let pcm { question = try await RayLocalAI.shared.transcribe(pcm) }
                     speechTime = Date().timeIntervalSince(began)
@@ -524,7 +524,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     else if ["почни запис відео", "запиши відео"].contains(command) { self.onVideoCommand?(); return }
                     else if let response = try await RayActions.shared.handle(question) { answer = response }
                     else {
-                        self.status = "Рей думає · Z.ai"
+                        self.status = "Рей думає · AI"
                         var image: UIImage?
                         let routeStart = Date()
                         let needsImage: Bool
@@ -562,7 +562,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 await earlyListener.value
                 self.timing = String(format: "Голос %.1f с · маршрут %.1f с · фото %.1f с · AI/пошук %.1f с", speechTime, routeTime, photoTime, answerTime)
                 if textOnly { return }
-                self.status = "Рей відповідає · Z.ai"
+                self.status = "Рей відповідає · AI"
                 self.speaking = true
                 if earlyTask == nil { self.speechPaused = false }
                 defer { if self.generation == id { self.speaking = false; self.speechPaused = false } }
@@ -631,7 +631,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             localSpeaker.speak(utterance)
             try await Task.sleep(for: .milliseconds(250))
             while localSpeaker.isSpeaking || speechPaused { try await Task.sleep(for: .milliseconds(50)) }
-            status = "Рей відповідає · Z.ai"
+            status = "Рей відповідає · AI"
         }
     }
 

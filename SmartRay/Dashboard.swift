@@ -57,7 +57,7 @@ enum RayLibrary {
     }
 }
 
-private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
+private let rayBlue = Color(red: 0.12, green: 0.48, blue: 0.61)
 
 struct Dashboard: View {
     @StateObject private var model = GlassesModel()
@@ -75,7 +75,10 @@ struct Dashboard: View {
     @AppStorage("rayUseGPU") private var useGPU = true
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
-    @State private var zaiKey = ""
+    @State private var cfAccount = ""
+    @State private var cfToken = ""
+    @State private var routerToken = ""
+    @State private var routerEnabled = false
     @State private var azureKey = ""
     @State private var azureStatus = ""
     @AppStorage("azureSpeechRegion") private var azureRegion = ""
@@ -159,7 +162,10 @@ struct Dashboard: View {
             if enabled { location.refresh() } else { location.clear() }
         }
         .onAppear {
-            zaiKey = RayZAI.key() ?? ""
+            cfAccount = RayCloud.account
+            cfToken = RayCloud.key("cloudflare") ?? ""
+            routerToken = RayCloud.key("openrouter") ?? ""
+            routerEnabled = UserDefaults.standard.bool(forKey:"rayOpenRouterEnabled")
             azureKey = RayAzureVoice.key() ?? ""
             tavilyKey = RayTavily.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
@@ -192,7 +198,7 @@ struct Dashboard: View {
                 startChat(waitForWake: wakeAfterConsent)
             }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються Z.ai для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
+        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються Cloudflare для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
         .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
             Button("Видалити", role: .destructive) { localAI.removeModels() }
             Button("Скасувати", role: .cancel) {}
@@ -476,7 +482,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("Z.ai · Flash", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("Cloudflare · Flash", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -558,16 +564,18 @@ struct Dashboard: View {
             } else {
                 voiceStage
             }
-            if !keyboardFocused { chatControls }
+            if !showTranscript && !keyboardFocused { chatControls }
         }
-        .background(Color.white.ignoresSafeArea())
+        .background { ZStack { Color.white; RadialGradient(colors: [Color(red:0.88,green:0.97,blue:0.97).opacity(0.7), .white], center:.bottom, startRadius:0,endRadius:420) }.ignoresSafeArea() }
         .foregroundStyle(Color.black)
         .animation(.easeInOut(duration: 0.25), value: showTranscript)
     }
 
     private var chatHeader: some View {
         HStack(spacing: 12) {
-            Menu {
+            if showTranscript {
+                Button { keyboardFocused = false; showTranscript = false } label: { Image(systemName:"chevron.left").font(.system(size:17,weight:.medium)).frame(width:44,height:44).background(Color.white,in:Circle()) }.buttonStyle(.plain).accessibilityLabel("До голосового режиму")
+            } else { Menu {
                 if !model.sdkReady {
                     Button("Повторити ініціалізацію") { model.configureSDK() }
                 } else if !model.registered {
@@ -590,20 +598,25 @@ struct Dashboard: View {
                     }
                 }.padding(.horizontal, 10).frame(height: 44)
                     .background(Color.black.opacity(0.045), in: Capsule())
-            }.accessibilityLabel("Окуляри: " + status)
+            }.accessibilityLabel("Окуляри: " + status) }
             Spacer(minLength: 4)
-            Text("SmartRay").font(.system(size: 19, weight: .semibold))
+            Text(showTranscript ? "Розмова з Рей" : "SmartRay").font(.system(size: 17, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             Button {
                 keyboardFocused = false
-                showSettings = true
+                if showTranscript { showChatActions = true } else { showSettings = true }
             } label: {
-                Image(systemName: "gearshape").font(.system(size: 20, weight: .medium))
+                Image(systemName: showTranscript ? "ellipsis" : "gearshape").font(.system(size: 20, weight: .medium))
                     .frame(width: 44, height: 44)
-            }.buttonStyle(.plain).accessibilityLabel("Налаштування")
+            }.buttonStyle(.plain).accessibilityLabel(showTranscript ? "Дії чату" : "Налаштування")
         }
         .padding(.horizontal, 18).padding(.vertical, 8)
+        .confirmationDialog("Чат",isPresented:$showChatActions,titleVisibility:.visible) {
+            Button("Налаштування") { showSettings = true }
+            Button("Очистити чат",role:.destructive) { confirmClearChat = true }.disabled(live.messages.isEmpty)
+            Button("Скасувати",role:.cancel) {}
+        }
     }
 
     private var voiceStage: some View {
@@ -611,30 +624,31 @@ struct Dashboard: View {
             ScrollView {
                 VStack(spacing: 16) {
                     Spacer(minLength: 0)
+                    Text(live.speaking ? (live.speechPaused ? "Озвучення на паузі" : "Рей відповідає") : live.isProcessing || live.starting ? "Рей працює" : live.active ? "Рей слухає" : live.armed ? "Скажи «Привіт, Рей»" : "Чим можу допомогти?")
+                        .font(.system(size:14,weight:.medium)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                     RayWaveOrb(
                         mode: live.speechPaused ? .idle : live.speaking ? .speaking : live.isProcessing || live.starting ? .thinking : live.active ? .listening : live.armed ? .standby : .idle,
                         level: live.microphoneLevel
                     )
-                    .frame(width: min(geo.size.width * 0.69, 280), height: min(geo.size.width * 0.69, 280))
+                    .frame(width:min(geo.size.width*0.79,310),height:min(geo.size.width*0.79,310))
                     .accessibilityHidden(true)
-                    Text(live.speaking ? (live.speechPaused ? "Пауза" : "Рей відповідає") : live.isProcessing || live.starting ? "Рей працює" : live.active ? "Рей слухає" : live.armed ? "Привіт, Рей" : "Чим можу допомогти?")
-                        .font(.system(.title2, design: .rounded, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                    Text(live.status)
-                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     if !localAI.ready {
                         Button {
                             showSettings = true
                         } label: {
-                            Label("Налаштувати Z.ai", systemImage: "arrow.down.circle")
+                            Label("Налаштувати AI", systemImage: "arrow.down.circle")
                                 .font(.subheadline.weight(.medium))
                         }.buttonStyle(.bordered)
                     }
                     if let last = live.messages.last {
                         Text(last.text.components(separatedBy: "\n\nДжерела:\n").first ?? last.text)
-                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                            .font(.system(size:22,weight:.medium,design:.rounded)).foregroundStyle(.primary).lineLimit(4)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 12)
+                    } else {
+                        Text("Привіт! Я Рей.").font(.system(size:25,weight:.semibold,design:.rounded))
+                        Text("Говори або напиши запитання.").font(.subheadline).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -657,13 +671,14 @@ struct Dashboard: View {
                             if message.user { Spacer(minLength: 40) }
                             VStack(alignment: .leading, spacing: 8) {
                                 if message.user {
-                                    Text(message.text).foregroundStyle(.white).textSelection(.enabled)
+                                    Text(message.text).foregroundStyle(Color(red:0.12,green:0.25,blue:0.29)).textSelection(.enabled)
                                 } else {
                                     chatReply(message.text)
                                 }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 11)
-                            .background(message.user ? rayBlue : Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
+                            .background(message.user ? Color(red:0.84,green:0.94,blue:0.96) : Color.white, in: RoundedRectangle(cornerRadius: 19))
+                            .overlay { RoundedRectangle(cornerRadius:19).strokeBorder(Color.black.opacity(0.045),lineWidth:1) }
                             if !message.user { Spacer(minLength: 40) }
                         }.id(message.id)
                             .contextMenu {
@@ -678,8 +693,10 @@ struct Dashboard: View {
                         }.padding(.vertical, 4)
                     }
                     Color.clear.frame(height: 1).id("chat-bottom")
-                }.padding(16)
+                }.padding(18)
             }
+            .background(Color(red:0.965,green:0.975,blue:0.978),in:RoundedRectangle(cornerRadius:28))
+            .padding(.horizontal,10)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: live.messages) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
             .onChange(of: keyboardFocused) { _, focused in
@@ -690,18 +707,37 @@ struct Dashboard: View {
     }
 
     private var chatComposer: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Запитай Рей…", text: $question, axis: .vertical)
-                .lineLimit(1...5)
-                .focused($keyboardFocused)
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 24))
-            Button { sendChatText() } label: {
-                Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.white).frame(width: 44, height: 44)
-                    .background(canSendPrompt ? Color.black : Color.gray.opacity(0.45), in: Circle())
-            }.buttonStyle(.plain).disabled(!canSendPrompt).accessibilityLabel("Надіслати")
-        }.padding(.horizontal, 16).padding(.vertical, 6)
+        HStack(alignment:.bottom,spacing:9) {
+            Button {
+                keyboardFocused = false
+                let prompt = question.trimmingCharacters(in:.whitespacesAndNewlines)
+                question = ""; liveVision = true
+                submitPrompt(prompt.isEmpty ? "Що я бачу?" : "Подивись на знімок і відповідай: "+prompt,forceImage:true)
+            } label: {
+                Image(systemName:"camera.viewfinder").font(.system(size:18,weight:.medium)).frame(width:38,height:44)
+            }.buttonStyle(.plain).disabled(!live.canSendText || model.photoPending).accessibilityLabel("Аналіз фото")
+            TextField("Напиши Рей…",text:$question,axis:.vertical)
+                .lineLimit(1...5).focused($keyboardFocused)
+                .padding(.horizontal,13).padding(.vertical,12)
+            if question.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                Button {
+                    keyboardFocused = false
+                    if live.speaking { live.stopSpeech() }
+                    else if live.isProcessing { live.cancelTurn() }
+                    else { showTranscript = false; if !live.active { startChat() } }
+                } label: {
+                    Image(systemName:live.speaking || live.isProcessing ? "stop.fill" : "mic.fill").font(.system(size:19,weight:.medium)).foregroundStyle(.white).frame(width:44,height:44)
+                        .background(LinearGradient(colors:[Color(red:0.22,green:0.79,blue:0.72),rayBlue],startPoint:.topLeading,endPoint:.bottomTrailing),in:Circle())
+                }.buttonStyle(.plain).accessibilityLabel(live.isProcessing ? "Зупинити" : "Голосовий режим")
+            } else {
+                Button { sendChatText() } label: {
+                    Image(systemName:"paperplane.fill").font(.system(size:17,weight:.medium)).foregroundStyle(.white).frame(width:44,height:44)
+                        .background(canSendPrompt ? rayBlue : Color.gray.opacity(0.45),in:Circle())
+                }.buttonStyle(.plain).disabled(!canSendPrompt).accessibilityLabel("Надіслати")
+            }
+        }.padding(6).background(.white,in:RoundedRectangle(cornerRadius:30))
+            .overlay { RoundedRectangle(cornerRadius:30).strokeBorder(Color.black.opacity(0.07),lineWidth:1) }
+            .padding(.horizontal,16).padding(.vertical,10)
     }
 
     private var canSendPrompt: Bool {
@@ -719,44 +755,31 @@ struct Dashboard: View {
     }
 
     private var chatControls: some View {
-        HStack(spacing: 17) {
-            control(showTranscript ? "waveform" : "text.bubble", label: showTranscript ? "Голосовий вигляд" : "Текстовий чат") {
-                keyboardFocused = false
-                showTranscript.toggle()
+        HStack(spacing:32) {
+            control("text.bubble",label:"Текстовий чат") { showTranscript = true }
+            VStack(spacing:7) {
+                Button {
+                    if live.speaking { live.toggleSpeechPause() }
+                    else if live.active || live.armed || live.starting { chatStartTask?.cancel(); live.shutdown() }
+                    else if live.isProcessing { live.cancelTurn() }
+                    else { startChat() }
+                } label: {
+                    Image(systemName:live.speaking ? (live.speechPaused ? "play.fill" : "pause.fill") : live.active || live.starting ? "mic.fill" : "mic")
+                        .font(.system(size:27,weight:.medium)).foregroundStyle(.white).frame(width:76,height:76)
+                        .background(LinearGradient(colors:[Color(red:0.27,green:0.84,blue:0.74),rayBlue],startPoint:.topLeading,endPoint:.bottomTrailing),in:Circle())
+                        .overlay { Circle().strokeBorder(Color.white.opacity(0.7),lineWidth:2) }
+                        .padding(5).background(Color.white.opacity(0.8),in:Circle())
+                        .overlay { Circle().strokeBorder(rayBlue.opacity(0.17),lineWidth:1) }
+                        .shadow(color:rayBlue.opacity(0.22),radius:13,x:0,y:7)
+                }.buttonStyle(.plain).disabled(model.recordingSince != nil || model.finishingVideo)
+                    .accessibilityLabel(live.speaking ? "Пауза або продовження" : "Мікрофон")
+                Text(live.active ? "Слухаю" : "Говорити").font(.caption).foregroundStyle(.secondary)
             }
-            control(live.speaking ? (live.speechPaused ? "play.fill" : "pause.fill") : "camera.viewfinder",
-                    label: live.speaking ? (live.speechPaused ? "Продовжити" : "Пауза") : "Знімок для аналізу") {
-                if live.speaking { live.toggleSpeechPause() }
-                else {
-                    liveVision = true
-                    let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-                    question = ""
-                    submitPrompt(prompt.isEmpty ? "Подивись, що я бачу." : "Подивись на знімок і відповідай: " + prompt, forceImage: true)
-                }
-            }.disabled(!live.speaking && (!live.canSendText || model.photoPending || model.recordingSince != nil || model.finishingVideo))
-            control(live.active || live.starting || live.armed ? "mic.slash.fill" : "mic.fill",
-                    label: live.active || live.starting || live.armed ? "Вимкнути мікрофон" : "Почати розмову", prominent: true) {
-                keyboardFocused = false
-                if live.active || live.starting || live.armed {
-                    chatStartTask?.cancel(); chatStartTask = nil; live.shutdown()
-                } else { startChat() }
-            }.disabled(model.recordingSince != nil || model.finishingVideo || (live.isProcessing && !live.active && !live.armed))
-            if live.speaking || live.isProcessing {
-                control("stop.fill", label: live.speaking ? "Зупинити голос" : "Скасувати відповідь") {
-                    if live.speaking { live.stopSpeech() } else { live.cancelTurn() }
-                }
-            } else {
-                control("ellipsis", label: "Дії чату") {
-                    keyboardFocused = false
-                    showChatActions = true
-                }
-            }
-        }
-        .padding(.vertical, 12).padding(.horizontal, 16)
-        .confirmationDialog("Чат", isPresented: $showChatActions, titleVisibility: .visible) {
-            Button("Очистити чат", role: .destructive) { confirmClearChat = true }.disabled(live.messages.isEmpty)
-            Button("Скасувати", role: .cancel) {}
-        }
+            control(live.active || live.armed || live.speaking || live.isProcessing || live.starting ? "xmark" : "camera.viewfinder",label:"Завершити або подивитися") {
+                if live.active || live.armed || live.speaking || live.isProcessing || live.starting { chatStartTask?.cancel(); live.shutdown() }
+                else { liveVision = true; submitPrompt("Що я бачу?",forceImage:true) }
+            }.disabled(!live.canSendText && !live.active && !live.armed && !live.speaking && !live.isProcessing && !live.starting)
+        }.padding(.top,8).padding(.bottom,24)
     }
 
     @ViewBuilder private func chatReply(_ value: String) -> some View {
@@ -860,18 +883,26 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Чат", value: RayZAI.textModel)
-                LabeledContent("Резервний чат", value: RayZAI.fallbackModel)
-                LabeledContent("Камера", value: RayZAI.visionModel)
-                SecureField("API-ключ Z.ai", text: $zaiKey)
+                LabeledContent("Основний AI", value:"Gemma 4 26B")
+                TextField("Cloudflare Account ID",text:$cfAccount)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Зберегти ключ") { localAI.saveKey(zaiKey) }
+                SecureField("Cloudflare API Token",text:$cfToken)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Link("Отримати Account ID та токен",destination:URL(string:"https://developers.cloudflare.com/workers-ai/get-started/rest-api/")!)
+                Text("Використовуй Workers Free: 10 000 Neurons на добу. На платному тарифі Cloudflare може списувати кошти.").font(.footnote).foregroundStyle(.secondary)
+                Toggle("Резерв OpenRouter Free",isOn:$routerEnabled)
+                if routerEnabled {
+                    SecureField("OpenRouter API Key",text:$routerToken)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Link("Отримати ключ OpenRouter",destination:URL(string:"https://openrouter.ai/keys")!)
+                    Text("Якщо Cloudflare відхиляє запит, дозволяє передати текст, контекст та фото безкоштовним моделям OpenRouter.").font(.footnote).foregroundStyle(.secondary)
+                }
+                Button("Зберегти AI") { localAI.saveCloud(account:cfAccount,token:cfToken,reserve:routerToken,useReserve:routerEnabled) }
                     .disabled(localAI.generating || live.isProcessing || live.active || live.armed)
-                Button("Перевірити Z.ai") { Task { await localAI.testConnection() } }
+                Button("Перевірити AI") { Task { await localAI.testConnection() } }
                     .disabled(!localAI.configured || localAI.generating || live.isProcessing)
-                Link("Отримати API-ключ", destination: URL(string:"https://z.ai/manage-apikey/apikey-list")!)
-                LabeledContent("API", value: localAI.configured ? "Ключ збережено" : "Не налаштовано")
-                Text("Тільки Flash-моделі. Текст запиту, необхідний контекст і фото за запитом передаються Z.ai через інтернет. Платні моделі та вбудований платний пошук не використовуються. Безкоштовні квоти залежать від Z.ai.").font(.footnote).foregroundStyle(.secondary)
+                LabeledContent("API",value:localAI.configured ? "Налаштовано" : "Не налаштовано")
+                Text("Голос розпізнається на iPhone. Текст, контекст і фото за запитом передаються налаштованому провайдеру.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: "Large V3 Turbo")
                 LabeledContent("Активація", value: "Whisper Tiny")
@@ -1079,7 +1110,7 @@ struct Dashboard: View {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. Z.ai аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. Cloudflare аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
