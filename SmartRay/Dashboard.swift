@@ -861,6 +861,7 @@ struct Dashboard: View {
         Form {
             Section("Асистент") {
                 LabeledContent("Чат", value: RayZAI.textModel)
+                LabeledContent("Резервний чат", value: RayZAI.fallbackModel)
                 LabeledContent("Камера", value: RayZAI.visionModel)
                 SecureField("API-ключ Z.ai", text: $zaiKey)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()

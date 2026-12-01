@@ -5,6 +5,7 @@ import Security
 enum RayZAI {
     static let textModel = "glm-4.7-flash"
     static let visionModel = "glm-4.6v-flash"
+    static let fallbackModel = "glm-4.5-flash"
     private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "SmartRay.ZAI", kSecAttrAccount as String: "apiKey"]
     static func key() -> String? {
         var q = query; q[kSecReturnData as String] = true; q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -25,28 +26,62 @@ enum RayZAI {
         var q = query; q[kSecValueData as String] = data; q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
-    private static func failure(_ status: Int, code: String = "") -> NSError {
-        switch status {
-        case 401: return RayError.failure("Z.ai: перевір API-ключ.")
-        case 402,403: return RayError.failure("Z.ai: немає доступу до безкоштовної моделі або вичерпано квоту. Платні моделі не використовуються.")
-        case 429: return RayError.failure("Z.ai: досягнуто ліміту запитів. Повтори трохи пізніше.")
-        case 400,404: return RayError.failure("Z.ai: запит або Flash-модель недоступні (\(status)\(code.isEmpty ? "" : ", " + code)).")
-        default: return RayError.failure("Z.ai: помилка сервісу (\(status)\(code.isEmpty ? "" : ", " + code)).")
+    private struct APIError: LocalizedError {
+        let status: Int
+        let code: String
+        let model: String
+        let partial: Bool
+        var retryable: Bool {
+            !partial && (["1113", "1211", "1221", "1222", "1302", "1305", "1311"].contains(code)
+                || (code.isEmpty && [429, 500, 502, 503, 504].contains(status)))
+        }
+        var errorDescription: String? {
+            let reason: String
+            switch code {
+            case "1113": reason = "Сервіс вимагає баланс або пакет. Безкоштовний доступ не підтверджено для цього акаунта."
+            case "1302": reason = "Ліміт частоти або одночасних запитів."
+            case "1305": reason = "Сервер тимчасово перевантажений."
+            case "1308", "1310", "1316", "1317", "1318", "1319", "1320", "1321": reason = "Вичерпано квоту акаунта."
+            case "1311", "1211", "1221", "1222", "1220": reason = "Модель недоступна для цього ключа."
+            case "1315": reason = "Потрібен ключ Standard API, а не Coding Plan."
+            case "1000", "1001", "1003", "1005": reason = "Перевір API-ключ і авторизацію."
+            case "1210", "1212", "1213", "1214", "1215": reason = "API відхилив параметри запиту."
+            case "1313": reason = "Акаунт обмежено політикою використання Z.ai."
+            case "1301": reason = "Запит відхилено фільтром сервісу."
+            default:
+                switch status {
+                case 401: reason = "Перевір API-ключ."
+                case 402, 403: reason = "Немає доступу до моделі."
+                case 429: reason = "Сервіс обмежив запит; точний код не отримано."
+                default: reason = "Помилка сервісу."
+                }
+            }
+            return "Z.ai · \(model): \(reason) (HTTP \(status)\(code.isEmpty ? "" : ", код " + code))."
         }
     }
     static func complete(messages: [[String: Any]], vision: Bool = false, routing: Bool = false, onFirst: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let primary = vision ? visionModel : textModel
+        do {
+            return try await request(messages: messages, model: primary, routing: routing, onFirst: onFirst)
+        } catch let first as APIError where !vision && first.retryable {
+            try Task.checkCancellation()
+            do {
+                return try await request(messages: messages, model: fallbackModel, routing: routing, onFirst: onFirst)
+            } catch let second as APIError {
+                throw RayError.failure((first.errorDescription ?? "") + "\n" + (second.errorDescription ?? ""))
+            }
+        }
+    }
+    private static func request(messages: [[String: Any]], model: String, routing: Bool = false, onFirst: (@Sendable (String) -> Void)? = nil) async throws -> String {
         guard let key = key(), !key.isEmpty else { throw RayError.failure("Додай API-ключ Z.ai у Налаштування → Асистент.") }
         var req = URLRequest(url: URL(string: "https://api.z.ai/api/paas/v4/chat/completions")!)
         req.httpMethod = "POST"; req.timeoutInterval = 25
         req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let model = vision ? visionModel : textModel
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": model, "messages": messages, "stream": true,
-            "thinking": ["type": "disabled"], "temperature": routing ? 0.1 : 0.55,
-            "max_tokens": routing ? 16 : 768
-        ])
+        var payload: [String: Any] = ["model": model, "messages": messages, "stream": true, "temperature": routing ? 0.1 : 0.55, "max_tokens": routing ? 16 : 768]
+        if model != fallbackModel { payload["thinking"] = ["type": "disabled"] }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 25; config.timeoutIntervalForResource = 70
         let session = URLSession(configuration: config)
@@ -59,7 +94,7 @@ enum RayZAI {
             let root = (try? JSONSerialization.jsonObject(with: body)) as? [String:Any]
             let error = root?["error"] as? [String:Any]
             let code = error?["code"].map { String(describing: $0) } ?? ""
-            throw failure(status, code: code)
+            throw APIError(status: status, code: code, model: model, partial: false)
         }
         var output = "", emitted = false
         var finished = false
@@ -71,7 +106,7 @@ enum RayZAI {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(data.utf8)) as? [String: Any] else { continue }
             if let error = obj["error"] as? [String: Any] {
                 let code = error["code"].map { String(describing: $0) } ?? ""
-                throw failure(["1302","1303","1305"].contains(code) ? 429 : 400, code: code)
+                throw APIError(status: ["1113","1302","1305","1308","1310","1311","1313","1315"].contains(code) ? 429 : 400, code: code, model: model, partial: !output.isEmpty || emitted)
             }
             guard let choice = (obj["choices"] as? [[String: Any]])?.first else { continue }
             if let delta = choice["delta"] as? [String: Any], let chunk = delta["content"] as? String {

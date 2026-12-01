@@ -185,7 +185,7 @@ enum RayError {
             guard let jpeg = thumbnail.jpegData(compressionQuality: 0.88) else { throw RayError.failure("Не вдалося підготувати фото.") }
             messages.append(["role":"user","content":[["type":"image_url","image_url":["url":"data:image/jpeg;base64," + jpeg.base64EncodedString()]],["type":"text","text":String(prompt.prefix(9000))]]])
         } else { messages.append(["role":"user","content":String(prompt.prefix(9000))]) }
-        backend = image == nil ? RayZAI.textModel : RayZAI.visionModel
+        backend = image == nil ? "Z.ai · Flash (4.7 / 4.5)" : RayZAI.visionModel
         let started = Date()
         defer { lastInferenceSeconds = Date().timeIntervalSince(started) }
         return try await RayZAI.complete(messages: messages, vision: image != nil, routing: routing, onFirst: onFirst)
