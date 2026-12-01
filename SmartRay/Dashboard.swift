@@ -872,11 +872,13 @@ struct Dashboard: View {
                 LabeledContent("API", value: localAI.configured ? "Ключ збережено" : "Не налаштовано")
                 Text("Тільки Flash-моделі. Текст запиту, необхідний контекст і фото за запитом передаються Z.ai через інтернет. Платні моделі та вбудований платний пошук не використовуються. Безкоштовні квоти залежать від Z.ai.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
-                LabeledContent("Розпізнавання", value: localAI.enhancedSpeech ? "Whisper Tiny / Small" : "Whisper Tiny / Base")
+                LabeledContent("Розпізнавання", value: "Large V3 Turbo")
+                LabeledContent("Активація", value: "Whisper Tiny")
+                Text("Оптимізована Core ML модель (632 МБ). Small і Base не використовуються; їхні старі файли очищаються після успішного завантаження Turbo.").font(.footnote).foregroundStyle(.secondary)
                 LabeledContent("Голосові моделі", value: localAI.speechReady ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
                 if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
-                Button(localAI.speechReady && localAI.enhancedSpeech ? "Перевірити Whisper" : "Завантажити Whisper Tiny / Small") {
+                Button(localAI.speechReady ? "Перевірити Whisper" : "Завантажити Whisper Tiny / Turbo") {
                     Task { await localAI.prepare() }
                 }.disabled(localAI.preparing || localAI.generating || live.active || live.armed || live.isProcessing)
                 Button("Видалити старі Qwen-моделі", role: .destructive) { localAI.deleteLegacyAI() }

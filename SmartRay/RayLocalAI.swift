@@ -24,14 +24,15 @@ enum RayError {
     private var whisper: WhisperKit?
     private var wakeWhisper: WhisperKit?
     private var lastRoute: (prompt: String, search: Bool)?
-    @Published private(set) var enhancedSpeech = UserDefaults.standard.string(forKey: "raySpeechSmallFolder") != nil
+    private static let turboModel = "openai_whisper-large-v3-v20240930_turbo_632MB"
+    private static let turboKey = "raySpeechTurboFolder"
 
     private init() {
         configured = !(RayZAI.key() ?? "").isEmpty
         refreshSpeech()
     }
     private func refreshSpeech() {
-        let keys = ["rayWakeModelFolder", enhancedSpeech ? "raySpeechSmallFolder" : "raySpeechModelFolder"]
+        let keys = ["rayWakeModelFolder", Self.turboKey]
         speechReady = keys.allSatisfy { key in
             guard let path = UserDefaults.standard.string(forKey: key) else { return false }
             return FileManager.default.fileExists(atPath: Self.directory.appendingPathComponent(path).path)
@@ -73,9 +74,8 @@ enum RayError {
     private func loadWhisper(wake: Bool = false, download: Bool = false) async throws -> WhisperKit {
         if wake, let wakeWhisper { return wakeWhisper }
         if !wake, let whisper { return whisper }
-        let useSmall = !wake && enhancedSpeech
-        let name = wake ? "openai_whisper-tiny" : useSmall ? "openai_whisper-small" : "openai_whisper-base"
-        let key = wake ? "rayWakeModelFolder" : useSmall ? "raySpeechSmallFolder" : "raySpeechModelFolder"
+        let name = wake ? "openai_whisper-tiny" : Self.turboModel
+        let key = wake ? "rayWakeModelFolder" : Self.turboKey
         let folder = UserDefaults.standard.string(forKey: key).map { Self.directory.appendingPathComponent($0).path }
         if !download && (folder == nil || !FileManager.default.fileExists(atPath: folder!)) {
             throw RayError.failure("Локальна модель мовлення відсутня. Завантаж моделі в параметрах.")
@@ -99,8 +99,8 @@ enum RayError {
             try Self.makeDirectory()
             status = "Завантаження Whisper Tiny для активації…"
             _ = try await loadWhisper(wake: true, download: true)
-            enhancedSpeech = true
-            status = "Завантаження Whisper Small для діалогу…"
+            wakeWhisper = nil
+            status = "Завантаження Whisper Large V3 Turbo (632 МБ)…"
             _ = try await loadWhisper(download: true)
             // Files must remain readable after the first device unlock, including when locked again.
             if let files = FileManager.default.enumerator(at: Self.directory, includingPropertiesForKeys: nil) {
@@ -110,25 +110,28 @@ enum RayError {
             }
             whisper = nil; wakeWhisper = nil
             refreshSpeech()
-            status = speechReady ? "Голосові моделі готові" : "Не вдалося знайти завантажені голосові моделі"
-        } catch { enhancedSpeech = UserDefaults.standard.string(forKey: "raySpeechSmallFolder") != nil; refreshSpeech(); status = error.localizedDescription }
+            if speechReady { removeLegacySpeech() }
+            status = speechReady ? "Whisper Tiny + Large V3 Turbo готові" : "Не вдалося знайти завантажені голосові моделі"
+        } catch { whisper = nil; wakeWhisper = nil; refreshSpeech(); status = error.localizedDescription }
     }
 
-    func upgradeSpeech() async {
-        guard !preparing, !generating else { return }
-        preparing = true
-        defer { preparing = false }
-        do {
-            whisper = nil; enhancedSpeech = true
-            status = "Завантаження Whisper Small · українська…"
-            _ = try await loadWhisper(download: true)
-            guard UserDefaults.standard.string(forKey: "raySpeechSmallFolder") != nil else { throw RayError.failure("Не вдалося зберегти модель Small.") }
-            if let files = FileManager.default.enumerator(at: Self.directory, includingPropertiesForKeys: nil) {
-                for case let url as URL in files { try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path) }
-            }
-            refreshSpeech()
-            status = "Whisper Small готовий"
-        } catch { enhancedSpeech = false; whisper = nil; refreshSpeech(); status = error.localizedDescription }
+    private func removeLegacySpeech() {
+        let root = Self.directory.standardizedFileURL
+        let retained = ["rayWakeModelFolder", Self.turboKey].compactMap {
+            UserDefaults.standard.string(forKey: $0).map { root.appendingPathComponent($0).standardizedFileURL.path }
+        }
+        for key in ["raySpeechModelFolder", "raySpeechSmallFolder"] {
+            guard let relative = UserDefaults.standard.string(forKey: key) else { continue }
+            let folder = root.appendingPathComponent(relative).standardizedFileURL
+            let basename = folder.lastPathComponent
+            guard folder.path.hasPrefix(root.path + "/"),
+                  (basename == "openai_whisper-base" || basename == "openai_whisper-small"),
+                  !retained.contains(where: { $0 == folder.path || $0.hasPrefix(folder.path + "/") }) else { continue }
+            do {
+                if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+                UserDefaults.standard.removeObject(forKey: key)
+            } catch { NSLog("SmartRay: old Whisper cleanup failed: %@", error.localizedDescription) }
+        }
     }
     func removeModels() {
         guard !preparing, !generating else { return }
@@ -139,10 +142,9 @@ enum RayError {
                 try FileManager.default.removeItem(at: Self.directory)
             }
             speechReady = false
-            for key in ["rayCPUModelsReady", "rayWakeModelFolder", "raySpeechModelFolder", "raySpeechSmallFolder"] {
+            for key in ["rayCPUModelsReady", "rayWakeModelFolder", "raySpeechModelFolder", "raySpeechSmallFolder", Self.turboKey] {
                 UserDefaults.standard.removeObject(forKey: key)
             }
-            enhancedSpeech = false
             UserDefaults.standard.removeObject(forKey: "rayLargeAI")
             status = "Моделі видалено"
         } catch { status = error.localizedDescription }
