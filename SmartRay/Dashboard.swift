@@ -75,10 +75,7 @@ struct Dashboard: View {
     @AppStorage("rayUseGPU") private var useGPU = true
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
-    @State private var routerToken = ""
-    @State private var routerChat = RayCloud.chatModel
-    @State private var routerVision = RayCloud.visionModel
-    @State private var routerFallback = false
+    @State private var geminiToken = ""
     @AppStorage("rayRequestBudget") private var requestBudget = 45
     @State private var azureKey = ""
     @State private var azureStatus = ""
@@ -92,7 +89,7 @@ struct Dashboard: View {
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
     @AppStorage("raySpeechStress") private var speechStress = true
-    @AppStorage("liveOpenRouterConsent") private var liveConsent = false
+    @AppStorage("liveGeminiConsent") private var liveConsent = false
     @State private var confirmLive = false
     @State private var wakeAfterConsent = false
     @State private var chatStartTask: Task<Void, Never>?
@@ -163,10 +160,7 @@ struct Dashboard: View {
             if enabled { location.refresh() } else { location.clear() }
         }
         .onAppear {
-            routerToken = RayCloud.key("openrouter") ?? ""
-            routerChat = RayCloud.selected(vision:false)
-            routerVision = RayCloud.selected(vision:true)
-            routerFallback = RayCloud.fallbackEnabled
+            geminiToken = RayCloud.key("gemini") ?? ""
             azureKey = RayAzureVoice.key() ?? ""
             tavilyKey = RayTavily.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
@@ -199,7 +193,7 @@ struct Dashboard: View {
                 startChat(waitForWake: wakeAfterConsent)
             }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються OpenRouter та його провайдерам для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
+        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються Gemini  для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
         .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
             Button("Видалити", role: .destructive) { localAI.removeModels() }
             Button("Скасувати", role: .cancel) {}
@@ -483,7 +477,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("OpenRouter · " + RayCloud.title(RayCloud.selected(vision:true)), systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("Gemini · " + RayCloud.title(RayCloud.selected(vision:true)), systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -884,19 +878,11 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Провайдер AI", value:"OpenRouter")
-                Picker("Голосовий чат", selection:$routerChat) {
-                    ForEach(RayCloud.chatChoices,id:\.self) { id in Text(RayCloud.title(id)).tag(id) }
-                }
-                Picker("Аналіз фото", selection:$routerVision) {
-                    ForEach(RayCloud.visionChoices,id:\.self) { id in Text(RayCloud.title(id)).tag(id) }
-                }
-                SecureField("OpenRouter API Key",text:$routerToken)
+                LabeledContent("Модель AI", value:"Gemini 2.5 Flash-Lite")
+                SecureField("Gemini API Key",text:$geminiToken)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Link("Отримати ключ OpenRouter",destination:URL(string:"https://openrouter.ai/keys")!)
-                Toggle("Резерв OpenRouter Free",isOn:$routerFallback)
-                Text("Лише безкоштовні моделі. Резерв може використати додатковий запит при відмові сервісу; при HTTP 429 повтор не виконується.").font(.footnote).foregroundStyle(.secondary)
-                Button("Зберегти AI") { localAI.saveRouter(token:routerToken,chat:routerChat,vision:routerVision,fallback:routerFallback) }
+                Link("Отримати ключ Gemini",destination:URL(string:"https://aistudio.google.com/apikey")!)
+                Button("Зберегти AI") { localAI.saveGemini(token:geminiToken) }
                     .disabled(localAI.generating || live.isProcessing || live.active || live.armed)
                 Button("Перевірити чат (1 запит)") { Task { await localAI.testConnection() } }
                     .disabled(!localAI.configured || localAI.generating || live.isProcessing)
@@ -909,10 +895,10 @@ struct Dashboard: View {
                         LabeledContent("Витрачено на пристрої", value:"\(RayCloud.used24h) / \(RayCloud.dailyBudget)")
                         ProgressView(value:Double(min(RayCloud.used24h,RayCloud.dailyBudget)),total:Double(RayCloud.dailyBudget))
                         LabeledContent("Залишок бюджету", value:"\(max(0,RayCloud.dailyBudget - RayCloud.used24h))")
-                        if RayCloud.cooldownSeconds > 0 { Text("Пауза OpenRouter: \(RayCloud.cooldownSeconds) с").foregroundStyle(.orange).font(.footnote) }
+                        if RayCloud.cooldownSeconds > 0 { Text("Пауза Gemini: \(RayCloud.cooldownSeconds) с").foregroundStyle(.orange).font(.footnote) }
                     }
                 }
-                Text("Лічильник локальний: за останні 24 години, включно з невдалими спробами. Не враховує чат OpenRouter та інші пристрої. 45 запитів залишають запас у 5 від базового ліміту 50.").font(.footnote).foregroundStyle(.secondary)
+                Text("Лічильник локальний: за останні 24 години, включно з невдалими спробами. Не враховує чат Gemini та інші пристрої. Фактична квота залежить від проєкту Google AI Studio.").font(.footnote).foregroundStyle(.secondary)
                 Text("Голос розпізнається на iPhone. Текст, контекст і фото за запитом передаються налаштованому провайдеру.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: "Large V3 Turbo")
@@ -1107,22 +1093,12 @@ struct Dashboard: View {
         Form {
             Section("Інтернет та місцезнаходження") {
                 Toggle("Пошук в інтернеті", isOn: $webSearch)
-                if webSearch {
-                    SecureField("Ключ Tavily (необов’язково)", text: $tavilyKey)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("Зберегти ключ Tavily") {
-                        tavilyStatus = RayTavily.store(tavilyKey.trimmingCharacters(in: .whitespacesAndNewlines)) ? "Збережено" : "Помилка Keychain"
-                    }
-                    if !tavilyStatus.isEmpty { Text(tavilyStatus).font(.caption) }
-                    Link("Отримати безкоштовний ключ", destination: URL(string: "https://app.tavily.com")!)
-                    Text("Tavily: 1000 безкоштовних кредитів щомісяця. Пошуковий запит передається Tavily, відповіді формуються на iPhone. Без ключа працює DuckDuckGo.").font(.footnote).foregroundStyle(.secondary)
-                }
                 Toggle("Дозволити визначення міста", isOn: $shareCity)
                 if shareCity {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. OpenRouter аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Google Search через Gemini. Пошук має окремі квоти.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)

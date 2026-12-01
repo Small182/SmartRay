@@ -2,10 +2,9 @@ import Foundation
 import Security
 
 @MainActor enum RayCloud {
-    static let chatModel = "baidu/ernie-5.5-flash-preview:free"
-    static let visionModel = "particle-ai/particle-1:free"
-    static let reserve = "openrouter/free"
-    private static func query(_ account: String) -> [String:Any] {
+    static let chatModel = "gemini-2.5-flash-lite"
+    static let visionModel = chatModel
+        private static func query(_ account: String) -> [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"SmartRay.CloudAI",kSecAttrAccount as String:account]
     }
     static func key(_ account: String) -> String? {
@@ -25,8 +24,7 @@ import Security
         var entry = q; entry[kSecValueData as String] = data; entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(entry as CFDictionary,nil) == errSecSuccess
     }
-    static var ready: Bool { !(key("openrouter") ?? "").isEmpty }
-    static var fallbackEnabled: Bool { UserDefaults.standard.bool(forKey:"rayRouterFallback") }
+    static var ready: Bool { !(key("gemini") ?? "").isEmpty }
 
     // Count attempts, not responses. A failed or cancelled HTTP call may consume quota.
     // This is a conservative, device-local rolling window, not an account balance.
@@ -35,8 +33,8 @@ import Security
         let value = UserDefaults.standard.integer(forKey:"rayRequestBudget")
         return budgetOptions.contains(value) ? value : 45
     }
-    private static let attemptsKey = "rayRouterAttempts24h"
-    private static let cooldownKey = "rayRouterCooldownUntil"
+    private static let attemptsKey = "rayGeminiAttempts24h"
+    private static let cooldownKey = "rayGeminiCooldownUntil"
     private static func attempts(at now: Double = Date().timeIntervalSince1970) -> [Double] {
         let saved = UserDefaults.standard.array(forKey:attemptsKey) as? [Double] ?? []
         return saved.filter { $0 > now - 86400 }.sorted()
@@ -48,7 +46,7 @@ import Security
     private static func checkBudget() throws {
         let now = Date().timeIntervalSince1970
         let recent = attempts(at:now)
-        guard cooldownSeconds == 0 else { throw RayError.failure("OpenRouter тимчасово обмежив запити. Спробуй через \(cooldownSeconds) с.") }
+        guard cooldownSeconds == 0 else { throw RayError.failure("Gemini тимчасово обмежив запити. Спробуй через \(cooldownSeconds) с.") }
         guard recent.count < dailyBudget else { throw RayError.failure("Вичерпано локальний бюджет \(dailyBudget) запитів за 24 години. Зачекай або зміни бюджет у параметрах.") }
         guard recent.filter({ $0 > now - 60 }).count < 20 else { throw RayError.failure("Досягнуто локального ліміту 20 запитів за хвилину. Зачекай трохи.") }
     }
@@ -64,108 +62,54 @@ import Security
         let seconds = min(86400,max(60,Double(header) ?? 60))
         UserDefaults.standard.set(max(now + seconds,UserDefaults.standard.double(forKey:cooldownKey)),forKey:cooldownKey)
     }
-    static let chatChoices = [chatModel, visionModel, reserve]
-    static let visionChoices = [visionModel, reserve]
-    static func selected(vision: Bool) -> String {
-        let choices = vision ? visionChoices : chatChoices
-        let saved = UserDefaults.standard.string(forKey:vision ? "rayRouterVisionModel" : "rayRouterChatModel")
-        return saved.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0]
-    }
-    static func title(_ id: String) -> String {
-        switch id {
-        case chatModel: return "ERNIE 5.5 Flash"
-        case visionModel: return "Particle-1"
-        default: return "OpenRouter Free"
-        }
-    }
-    private struct Failure: LocalizedError {
-        let provider: String
-        let status: Int
-        let code: String
-        let partial: Bool
-        var retryable: Bool { !partial && [404,500,502,503,504].contains(status) }
-        var errorDescription: String? {
-            let reason: String
-            switch status {
-            case 401: reason = "Перевір API-токен."
-            case 402,403: reason = "Немає доступу або вичерпано квоту. Перевір API-ключ."
-            case 429: reason = "Ліміт або перевантаження сервісу. Автоматичний повтор вимкнено, щоб не витрачати квоту."
-            default: reason = "Запит не виконано."
+    static func selected(vision: Bool) -> String { chatModel }
+    static func title(_ id: String) -> String { "Gemini 2.5 Flash-Lite" }
+    static func complete(messages:[[String:Any]], routing:Bool = false, vision:Bool = false, allowReserve:Bool = false, search:Bool = false, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
+        guard let token = key("gemini"), !token.isEmpty else { throw RayError.failure("Додай API-ключ Gemini у Параметри → Асистент.") }
+        onProvider?(title(chatModel))
+        var contents = [[String:Any]]()
+        var system = ""
+        for message in messages {
+            let role = message["role"] as? String ?? "user"
+            if role == "system" { system = message["content"] as? String ?? ""; continue }
+            var parts = [[String:Any]]()
+            if let value = message["content"] as? String { parts.append(["text":value]) }
+            if let items = message["content"] as? [[String:Any]] {
+                for item in items {
+                    if let value = item["text"] as? String { parts.append(["text":value]) }
+                    if let image = item["image_url"] as? [String:Any], let url = image["url"] as? String, let data = url.split(separator:",",maxSplits:1).last {
+                        parts.append(["inline_data":["mime_type":"image/jpeg","data":String(data)]])
+                    }
+                }
             }
-            return "\(provider): \(reason) (HTTP \(status)\(code.isEmpty ? "" : ", код " + code))."
+            if !parts.isEmpty { contents.append(["role":role == "assistant" ? "model" : "user","parts":parts]) }
         }
-    }
-    static func complete(messages:[[String:Any]], routing:Bool = false, vision:Bool = false, allowReserve:Bool = true, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
-        guard let token = key("openrouter"), !token.isEmpty else { throw RayError.failure("Додай API-ключ OpenRouter у Параметри → Асистент.") }
-        let id = selected(vision:vision)
-        let url = URL(string:"https://openrouter.ai/api/v1/chat/completions")!
-        onProvider?("OpenRouter · " + title(id))
-        do {
-            return try await request(url:url,token:token,model:id,provider:"OpenRouter · " + title(id),messages:messages,routing:routing,vision:vision,onFirst:onFirst)
-        } catch let error as Failure where allowReserve && fallbackEnabled && id != reserve && error.retryable {
-            try Task.checkCancellation()
-            onProvider?("OpenRouter · Free")
-            return try await request(url:url,token:token,model:reserve,provider:"OpenRouter · Free",messages:messages,routing:routing,vision:vision,onFirst:onFirst)
-        }
-    }
-    private static func request(url:URL,token:String,model:String,provider:String,messages:[[String:Any]],routing:Bool,vision:Bool,onFirst:(@Sendable(String)->Void)?) async throws -> String {
-        guard model == Self.reserve || model.hasSuffix(":free") else { throw RayError.failure("Платні моделі заблоковані.") }
-        var req = URLRequest(url:url); req.httpMethod = "POST"; req.timeoutInterval = 20
-        req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
+        var payload:[String:Any] = ["contents":contents,"generationConfig":["temperature":routing ? 0.1 : 0.4,"maxOutputTokens":routing ? 32 : 1024,"thinkingConfig":["thinkingBudget":0]]]
+        if !system.isEmpty { payload["systemInstruction"] = ["parts":[["text":system]]] }
+        if search && !routing { payload["tools"] = [["google_search":[String:Any]()]] }
+        var req = URLRequest(url:URL(string:"https://generativelanguage.googleapis.com/v1beta/models/\(chatModel):generateContent")!)
+        req.httpMethod = "POST"; req.timeoutInterval = 60
+        req.setValue(token,forHTTPHeaderField:"x-goog-api-key")
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-        req.setValue("text/event-stream",forHTTPHeaderField:"Accept")
-        var payload:[String:Any] = ["model":model,"messages":messages,"stream":true,"temperature":routing ? 0.1 : 0.4,"max_tokens":routing ? 32 : (vision ? 384 : 512)]
-        payload["reasoning"] = ["enabled":false]
-        payload["provider"] = ["allow_fallbacks":true,"max_price":["prompt":0,"completion":0,"image":0,"request":0]]
-        req.setValue("SmartRay",forHTTPHeaderField:"X-OpenRouter-Title")
         req.httpBody = try JSONSerialization.data(withJSONObject:payload)
-        let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 45
-        let session = URLSession(configuration:config); defer { session.invalidateAndCancel() }
         try recordAttempt()
-        let (bytes,response) = try await session.bytes(for:req)
+        let (data,response) = try await URLSession.shared.data(for:req)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         if status == 429 { setCooldown(http) }
-        func errorCode(_ obj:[String:Any]?) -> String {
-            let error = obj?["error"] as? [String:Any] ?? (obj?["errors"] as? [[String:Any]])?.first
-            return error?["code"].map { String(describing:$0) } ?? ""
+        guard status == 200 else { throw RayError.failure("Gemini: HTTP \(status). " + (status == 429 ? "Ліміт запитів вичерпано." : "Перевір API-ключ та доступ до моделі.")) }
+        let obj = try JSONSerialization.jsonObject(with:data) as? [String:Any]
+        let candidate = (obj?["candidates"] as? [[String:Any]])?.first
+        let content = candidate?["content"] as? [String:Any]
+        let parts = content?["parts"] as? [[String:Any]] ?? []
+        let answer = RayReply.finalText(parts.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined())
+        guard !answer.isEmpty else { throw RayError.failure("Gemini: порожня відповідь.") }
+        let grounding = candidate?["groundingMetadata"] as? [String:Any]
+        let chunks = grounding?["groundingChunks"] as? [[String:Any]] ?? []
+        let links = chunks.compactMap { chunk -> String? in
+            guard let web = chunk["web"] as? [String:Any], let uri = web["uri"] as? String else { return nil }
+            return (web["title"] as? String ?? "Джерело") + "\n" + uri
         }
-        guard status == 200 else {
-            var data = Data(); for try await byte in bytes { data.append(byte); if data.count >= 8192 { break } }
-            throw Failure(provider:provider,status:status,code:errorCode((try? JSONSerialization.jsonObject(with:data)) as? [String:Any]),partial:false)
-        }
-        var output = "", emitted = false, finished = false
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            guard line.hasPrefix("data:") else { continue }
-            let data = String(line.dropFirst(5)).trimmingCharacters(in:.whitespaces)
-            if data == "[DONE]" { finished = true; break }
-            guard let obj = (try? JSONSerialization.jsonObject(with:Data(data.utf8))) as? [String:Any] else { continue }
-            if obj["error"] != nil || obj["success"] as? Bool == false {
-                let code = errorCode(obj)
-                let errorStatus = Int(code) ?? 500
-                if errorStatus == 429 { setCooldown(http) }
-                throw Failure(provider:provider,status:errorStatus,code:code,partial:!output.isEmpty)
-            }
-            if let choice = (obj["choices"] as? [[String:Any]])?.first {
-                if let delta = choice["delta"] as? [String:Any], let chunk = delta["content"] as? String { output += chunk }
-                if let reason = choice["finish_reason"] as? String, reason == "stop" || reason == "length" { finished = true }
-            } else if let chunk = obj["response"] as? String { output += chunk }
-            if !emitted, let onFirst {
-                let clean = output.trimmingCharacters(in:.whitespacesAndNewlines)
-                if !clean.contains("<"), !clean.hasPrefix("#"), !clean.contains("https://"),
-                   let end = clean.indices.first(where:{ i in
-                       guard ".!?".contains(clean[i]), clean.distance(from:clean.startIndex,to:i) >= 16 else { return false }
-                       let next = clean.index(after:i); return next < clean.endIndex && clean[next].isWhitespace
-                   }) {
-                    let first = String(clean[...end])
-                    if RayReply.spoken(first) == first { emitted = true; onFirst(first) }
-                }
-            }
-        }
-        try Task.checkCancellation()
-        let answer = RayReply.finalText(output)
-        guard finished, !answer.isEmpty else { throw RayError.failure("\(provider): відповідь порожня або перервана. Повтори запит.") }
-        return answer
+        return answer + (links.isEmpty ? "" : "\n\nДжерела:\n" + links.prefix(5).joined(separator:"\n"))
     }
 }
