@@ -1,7 +1,7 @@
-name: Build iOS IPA
+name: SmartRay · GitHub cloud build
 on:
   push:
-    branches: [main, openvision-visor]
+    branches: [openvision-visor]
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -11,17 +11,24 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.4.app/Contents/Developer
-      - name: Prepare CPU inference library
-        run: bash scripts/prepare-llama.sh
+        with:
+          persist-credentials: false
+      - name: Check host and source
+        run: |
+          xcodebuild -version
+          uname -m
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Prepare Supertonic
         run: bash scripts/prepare-supertonic.sh
+      - name: Prepare Ukrainian stress dictionary
+        run: bash scripts/prepare-stress.sh
       - name: Generate project
         run: |
-          command -v xcodegen || brew install xcodegen
+          command -v xcodegen >/dev/null || brew install xcodegen
           sips -s format png -z 1024 1024 artwork/SmartRay-icon.jpg --out SmartRay/Assets.xcassets/AppIcon.appiconset/AppIcon.png
           xcodegen generate
       - name: Build unsigned app
@@ -30,6 +37,7 @@ jobs:
           xcodebuild -project SmartRay.xcodeproj -scheme SmartRay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
       - name: Package
         run: |
+          rm -rf Payload
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/SmartRay.app Payload/
           zip -qry SmartRay-unsigned.ipa Payload
@@ -52,7 +60,11 @@ jobs:
         with:
           name: SmartRay-Bluetooth-unsigned-ipa
           path: SmartRay-Bluetooth-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: SmartRay-unsigned-ipa
           path: SmartRay-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
