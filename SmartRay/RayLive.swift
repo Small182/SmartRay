@@ -15,7 +15,11 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published var active = false
     @Published private(set) var starting = false
     var isReady: Bool { active && ready && !previewOnly }
-    var canSendText: Bool { !localBusy && (isReady || (armed && !active && !starting && engine != nil)) }
+    var isProcessing: Bool { localBusy }
+    var canSendText: Bool {
+        !localBusy && !starting && RayLocalAI.shared.ready && !RayLocalAI.shared.preparing &&
+        (isReady || (armed && !active && engine != nil) || (engine == nil && !active))
+    }
     @Published var armed = false
     @Published var status = "Вимкнено"
     @Published var transcript = ""
@@ -155,7 +159,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
     @Published private(set) var serviceName = ""
 
     func activateFromTemple(frame: @escaping (String) async throws -> UIImage?) async {
-        guard !starting else { return }
+        guard !starting, !localBusy else { return }
         if active { if armed { returnToStandby() } else { shutdown() }; return }
         if armed && engine != nil {
             guard !localBusy else { return }
@@ -163,25 +167,44 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         } else { await enable(wake: false, frame: frame) }
     }
     func startConversation(frame: @escaping (String) async throws -> UIImage?) async {
-        guard !starting else { return }
+        guard !starting, !localBusy else { return }
         if active && !previewOnly { return }
         if armed && engine != nil { await activateWake(heard: false); return }
         if engine != nil { shutdown() }
         await enable(wake: false, frame: frame)
     }
 
-    func sendText(_ prompt: String) async {
-        if armed && !active && engine != nil && !localBusy {
+    func sendText(_ prompt: String, forceImage: Bool = false, frame: ((String) async throws -> UIImage?)? = nil) async {
+        guard canSendText, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let frame { frameProvider = frame }
+        // A typed request must also work without a Bluetooth audio session.
+        if armed && !active && engine != nil {
             pendingWakeText = prompt
+            pendingForceImage = forceImage
             await activateWake(heard: false)
             return
         }
-        guard isReady, !localBusy else { return }
-        startLocalTurn(prompt: prompt)
+        if isReady {
+            startLocalTurn(prompt: prompt, forceImage: forceImage)
+        } else if engine == nil {
+            previewOnly = false
+            startLocalTurn(prompt: prompt, forceImage: forceImage, textOnly: true)
+        }
+    }
+
+    private var pendingForceImage = false
+
+    func cancelTurn() {
+        guard localBusy else { return }
+        localTask?.cancel()
+        localWAVPlayer?.stop()
+        localSpeaker.stopSpeaking(at: .immediate)
+        resetSpeechPlayback()
+        status = "Скасування…"
     }
 
     func enable(wake: Bool, frame: @escaping (String) async throws -> UIImage?, preview: Bool = false) async {
-        guard engine == nil, !starting, !Task.isCancelled else { return }
+        guard engine == nil, !starting, !localBusy, !Task.isCancelled else { return }
         starting = true
         let startID = UUID(); generation = startID
         defer { if generation == startID || engine != nil { starting = false } }
@@ -374,7 +397,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             cue(ready: true)
             if let prompt = pendingWakeText {
                 pendingWakeText = nil
-                startLocalTurn(prompt: prompt)
+                let forceImage = pendingForceImage
+                pendingForceImage = false
+                startLocalTurn(prompt: prompt, forceImage: forceImage)
             } else if heardWake {
                 heardWake = false
                 startLocalTurn(wakeAcknowledgement: true)
@@ -422,7 +447,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             }
         }
     }
-    private func startLocalTurn(prompt: String? = nil, pcm: Data? = nil, preview: Bool = false, wakeAcknowledgement: Bool = false) {
+    private func startLocalTurn(prompt: String? = nil, pcm: Data? = nil, preview: Bool = false, wakeAcknowledgement: Bool = false, forceImage: Bool = false, textOnly: Bool = false) {
         guard !localBusy else { return }
         localBusy = true
         let id = generation
@@ -436,7 +461,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
             let (sentences, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let earlyListener = Task { @MainActor in
                 for await sentence in sentences {
-                    guard !Task.isCancelled, self.generation == id else { return }
+                    guard !textOnly, !Task.isCancelled, self.generation == id else { return }
                     earlyText = sentence
                     self.speaking = true; self.speechPaused = false
                     self.status = "Рей відповідає…"
@@ -459,6 +484,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     self.localTask = nil
                     self.lastActivity = Date()
                     if self.active { self.status = "Рей слухає · локально" }
+                    else if textOnly { self.status = "Готова до запитань" }
                 }
             }
             do {
@@ -468,7 +494,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                     answer = "Привіт! Я слухаю."
                     self.messages.append(RayChatMessage(user: false, text: answer))
                 } else if !preview {
-                    self.status = "Розпізнавання мовлення…"
+                    self.status = pcm == nil ? "Рей думає · локально" : "Розпізнавання мовлення…"
                     var question = prompt ?? ""
                     if let pcm { question = try await RayLocalAI.shared.transcribe(pcm) }
                     speechTime = Date().timeIntervalSince(began)
@@ -485,7 +511,9 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                         self.status = "Рей думає · локально"
                         var image: UIImage?
                         let routeStart = Date()
-                        let needsImage = try await RayLocalAI.shared.requiresNewImage(question, history: history)
+                        let needsImage: Bool
+                        if forceImage { needsImage = true }
+                        else { needsImage = try await RayLocalAI.shared.requiresNewImage(question, history: history) }
                         routeTime = Date().timeIntervalSince(routeStart)
                         try Task.checkCancellation()
                         if needsImage {
@@ -517,6 +545,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
                 continuation.finish()
                 await earlyListener.value
                 self.timing = String(format: "Голос %.1f с · маршрут %.1f с · фото %.1f с · AI/пошук %.1f с", speechTime, routeTime, photoTime, answerTime)
+                if textOnly { return }
                 self.status = "Рей відповідає · локально"
                 self.speaking = true
                 if earlyTask == nil { self.speechPaused = false }
@@ -640,7 +669,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         localPlaybackID = nil
         localPCM.removeAll(); localPreRoll.removeAll()
         localSilentBytes = 0; localVoicedBytes = 0
-        pendingWakeText = nil
+        pendingWakeText = nil; pendingForceImage = false
         ready = false; active = false
         idleTask?.cancel(); idleTask = nil
         wakeTask?.cancel(); wakeTask = nil
@@ -660,7 +689,7 @@ struct RayChatMessage: Identifiable, Equatable, Codable {
         localPCM.removeAll(); localPreRoll.removeAll()
         serviceName = ""
         generation = UUID()
-        recognitionGeneration += 1; pendingWakeText = nil
+        recognitionGeneration += 1; pendingWakeText = nil; pendingForceImage = false
         starting = false; armed = false; active = false; ready = false; heardWake = false
         speechRequest?.endAudio(); speechRequest = nil; recognition?.cancel(); recognition = nil
         idleTask?.cancel(); idleTask = nil

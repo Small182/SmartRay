@@ -57,18 +57,6 @@ enum RayLibrary {
     }
 }
 
-private enum RayTab: String, CaseIterable, Hashable {
-    case home, vision, chat, gallery, settings
-    var label: String {
-        switch self {
-        case .home: return "Головна"
-        case .vision: return "Що я бачу"
-        case .chat: return "Чат"
-        case .gallery: return "Галерея"
-        case .settings: return "Параметри"
-        }
-    }
-}
 private let rayBlue = Color(red: 0.12, green: 0.43, blue: 0.96)
 
 struct Dashboard: View {
@@ -103,9 +91,10 @@ struct Dashboard: View {
     @State private var confirmLive = false
     @State private var wakeAfterConsent = false
     @State private var chatStartTask: Task<Void, Never>?
-    @AppStorage("startupTab") private var startupTab: RayTab = .home
-    @State private var didApplyStartupTab = false
-    @State private var tab: RayTab = .home
+    @State private var didStartAssistant = false
+    @State private var showSettings = false
+    @State private var showTranscript = false
+    @State private var showChatActions = false
     @State private var confirmClearHistory = false
     @State private var confirmClearChat = false
     @State private var requestToDelete: RayEntry?
@@ -114,7 +103,6 @@ struct Dashboard: View {
     @State private var question = ""
     @State private var fullScreenCamera = false
     @State private var selected: RayEntry?
-    @AppStorage("appearance") private var appearance = "system"
     private var screenshotMode: String? {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
@@ -126,28 +114,18 @@ struct Dashboard: View {
         dashboardDialogs
     }
     private var dashboardTabs: some View {
-        TabView(selection: $tab) {
-            NavigationStack { home.navigationTitle("SmartRay") }
-                .tabItem { Label("Головна", systemImage: "house") }.tag(RayTab.home)
-            NavigationStack { vision.navigationTitle("Що я бачу") }
-                .tabItem { Label("Що я бачу", systemImage: "viewfinder") }.tag(RayTab.vision)
-            NavigationStack { chat.navigationTitle("Чат") }
-                .tabItem { Label("Чат", systemImage: "waveform") }.tag(RayTab.chat)
-            NavigationStack { gallery.navigationTitle("Галерея") }
-                .tabItem { Label("Галерея", systemImage: "photo.on.rectangle") }.tag(RayTab.gallery)
-            NavigationStack { settings.navigationTitle("Налаштування") }
-                .tabItem { Label("Параметри", systemImage: "gearshape") }.tag(RayTab.settings)
-        }
-        .onChange(of: tab) { old, next in
-            keyboardFocused = false
-            guard screenshotMode == nil else { return }
-            if next == .chat {
-                if !live.armed && !live.active { startChat(waitForWake: liveWake) }
-            } else if old == .chat {
-                chatStartTask?.cancel(); chatStartTask = nil
-                if live.armed { live.returnToStandby() }
-                else { live.shutdown() }
+        chat
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                settings.navigationTitle("Налаштування")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showSettings = false }
+                        }
+                    }
             }
+            .preferredColorScheme(.light)
         }
         .onChange(of: liveWake) { _, enabled in
             guard screenshotMode == nil else { return }
@@ -160,7 +138,7 @@ struct Dashboard: View {
             }
         }
         .tint(rayBlue)
-        .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
+        .preferredColorScheme(.light)
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorRegistration() } }
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorDevices() } }
         .task(id: model.sdkReady) { if screenshotMode == nil && model.sdkReady { await model.monitorBattery() } }
@@ -184,23 +162,15 @@ struct Dashboard: View {
                 guard model.touchActivation, liveConsent, localAI.ready, model.recordingSince == nil, !model.finishingVideo else { return }
                 Task { await live.activateFromTemple(frame: { prompt in guard liveVision else { return nil }; return try await model.captureForChat(prompt: prompt) }) }
             }
-            if screenshotMode == nil && !didApplyStartupTab {
-                didApplyStartupTab = true
-                tab = startupTab
-                if liveWake && liveConsent && localAI.ready { startChat(waitForWake: true) }
+            if screenshotMode == nil && !didStartAssistant {
+                didStartAssistant = true
+                if liveConsent && localAI.ready { startChat(waitForWake: liveWake) }
             }
             #if DEBUG
             if let state = screenshotMode {
                 model.prepareScreenshot(state)
-                switch state {
-                case "assistant", "analysis": tab = .vision
-                case "chat": tab = .chat
-                case "gallery", "detail": tab = .gallery
-                case "settings": tab = .settings
-                default: tab = .home
-                }
-                if state == "detail" { selected = model.history.first }
-                if state == "picker" { showPicker = true }
+                showTranscript = state == "chat"
+                showSettings = state == "settings"
             }
             #endif
         }
@@ -210,8 +180,7 @@ struct Dashboard: View {
         .confirmationDialog("Увімкнути голосового асистента?", isPresented: $confirmLive, titleVisibility: .visible) {
             Button("Увімкнути") {
                 liveConsent = true
-                if wakeAfterConsent || tab == .chat { startChat(waitForWake: wakeAfterConsent) }
-                else if model.touchActivation { Task { _ = await AVAudioApplication.requestRecordPermission() } }
+                startChat(waitForWake: wakeAfterConsent)
             }
             Button("Скасувати", role: .cancel) {}
         } message: { Text("Голос і фотографії обробляються локально на iPhone. Якщо ввімкнено пошук, пошукові слова та розпізнані ознаки предмета передаються пошуковому сервісу.") }
@@ -237,7 +206,7 @@ struct Dashboard: View {
         .sheet(isPresented: $showPicker) {
             PhotoTestPicker { image in
                 showPicker = false
-                if let image { tab = .vision; Task { await model.recognize(image) } }
+                if let image { Task { await model.recognize(image) } }
             }
         }
         .sheet(item: $selected) { item in
@@ -256,7 +225,7 @@ struct Dashboard: View {
                                 .buttonStyle(.bordered)
                         } else {
                             Button("Аналізувати", systemImage: "sparkles") {
-                                if let image = item.image { selected = nil; tab = .vision; Task { await model.recognize(image) } }
+                                if let image = item.image { selected = nil; Task { await model.recognize(image) } }
                             }.buttonStyle(.borderedProminent)
                         }
                     }.padding(20)
@@ -457,7 +426,7 @@ struct Dashboard: View {
             HStack {
                 Text("Галерея").font(.headline)
                 Spacer()
-                Button("Більше") { tab = .gallery }.font(.subheadline)
+                Button("Більше") { selected = model.history.first }.font(.subheadline)
             }
             if model.history.isEmpty {
                 Text("Тут з’являться останні фото").font(.subheadline).foregroundStyle(.secondary)
@@ -546,7 +515,7 @@ struct Dashboard: View {
     }
 
     private func startChat(waitForWake: Bool = false) {
-        guard (tab == .chat || waitForWake), model.recordingSince == nil, !model.finishingVideo else { return }
+        guard model.recordingSince == nil, !model.finishingVideo, !live.isProcessing else { return }
         guard liveConsent else { wakeAfterConsent = waitForWake; confirmLive = true; return }
         guard !live.active && !live.starting, !(waitForWake && live.armed) else { return }
         chatStartTask?.cancel()
@@ -561,135 +530,221 @@ struct Dashboard: View {
 
     private var chat: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button {
-                    if live.starting { chatStartTask?.cancel(); live.shutdown() }
-                    else if live.active { if live.armed { live.returnToStandby() } else { live.shutdown() } }
-                    else { startChat() }
-                } label: {
-                    Image(systemName: live.active || live.starting ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white).frame(width: 44, height: 44)
-                        .background(rayBlue, in: Circle())
-                }.buttonStyle(.plain)
-                    .disabled(model.recordingSince != nil || model.finishingVideo)
-                    .accessibilityLabel(live.active ? "Завершити розмову" : "Почати розмову")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Рей").font(.headline)
-                    Text(live.status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                if live.speaking {
-                    Button { live.toggleSpeechPause() } label: {
-                        Image(systemName: live.speechPaused ? "play.fill" : "pause.fill")
-                            .frame(width: 36, height: 40)
-                    }.accessibilityLabel(live.speechPaused ? "Продовжити" : "Пауза")
-                    Button { live.stopSpeech() } label: {
-                        Image(systemName: "speaker.slash.fill").frame(width: 36, height: 40)
-                    }.accessibilityLabel("Зупинити голос")
-                }
-                Button {
-                    liveVision = true
-                    let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-                    question = ""
-                    Task { await live.sendText(prompt.isEmpty ? "Подивись, що я бачу." : "Подивись на знімок і відповідай: " + prompt) }
-                } label: {
-                    Image(systemName: "camera.viewfinder")
-                        .foregroundStyle(rayBlue)
-                        .frame(width: 44, height: 40)
-                }.disabled(!live.canSendText || model.photoPending || model.recordingSince != nil)
-                    .accessibilityLabel("Зробити знімок для аналізу")
-                    .contextMenu {
-                        Button(liveVision ? "Вимкнути автоматичний аналіз" : "Увімкнути автоматичний аналіз") { liveVision.toggle() }
-                    }
-            }.padding(.horizontal, 16).padding(.vertical, 8)
-                .background(.regularMaterial)
-            Divider()
+            chatHeader
             if !actions.pendingLabel.isEmpty {
                 HStack {
                     Text(actions.pendingLabel).font(.caption).lineLimit(3)
                     Spacer()
-                    Button("Підтвердити") { Task { systemCommandStatus = await actions.openPending() } }.buttonStyle(.borderedProminent)
+                    Button("Підтвердити") { Task { systemCommandStatus = await actions.openPending() } }
+                        .buttonStyle(.borderedProminent)
                     Button { actions.cancelPending() } label: { Image(systemName: "xmark.circle") }
-                }.padding(10)
+                }.padding(12)
             }
-            if !systemCommandStatus.isEmpty { Text(systemCommandStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal) }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if live.messages.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "waveform").font(.system(size: 34, weight: .light)).foregroundStyle(rayBlue)
-                                Text("Чим можу допомогти?").font(.title3.weight(.semibold))
-                                Text("Говори або напиши запитання.").font(.subheadline).foregroundStyle(.secondary)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 40)
-                        }
-                        ForEach(live.messages) { message in
-                            HStack(alignment: .top) {
-                                if message.user { Spacer(minLength: 44) }
-                                VStack(alignment: .leading, spacing: 8) {
-                                    if message.user {
-                                        Text(message.text).foregroundStyle(.white).textSelection(.enabled)
-                                    } else {
-                                        chatReply(message.text)
-                                    }
+            if !systemCommandStatus.isEmpty {
+                Text(systemCommandStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+            }
+            if showTranscript {
+                chatTranscript
+                chatComposer
+            } else {
+                voiceStage
+            }
+            chatControls
+        }
+        .background(Color.white.ignoresSafeArea())
+        .foregroundStyle(Color.black)
+        .animation(.easeInOut(duration: 0.25), value: showTranscript)
+    }
+
+    private var chatHeader: some View {
+        HStack(spacing: 12) {
+            Menu {
+                if !model.sdkReady {
+                    Button("Повторити ініціалізацію") { model.configureSDK() }
+                } else if !model.registered {
+                    Button("Зареєструвати окуляри") { Task { await model.register() } }
+                } else if connected {
+                    Button("Відключити", role: .destructive) { model.disconnect() }
+                } else if model.sessionState == .paused {
+                    Button("Відновити") { model.resume() }
+                } else {
+                    Button("Підключити окуляри") { model.connect() }
+                        .disabled(!model.available || model.sessionState == .starting || model.sessionState == .stopping)
+                }
+                Text(status)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "eyeglasses").font(.system(size: 21, weight: .medium))
+                    Circle().fill(connected ? Color.green : Color.gray).frame(width: 6, height: 6)
+                    if let battery = model.glassesBattery {
+                        Text("\(battery)%").font(.caption.monospacedDigit())
+                    }
+                }.padding(.horizontal, 10).frame(height: 44)
+                    .background(Color.black.opacity(0.045), in: Capsule())
+            }.accessibilityLabel("Окуляри: " + status)
+            Spacer(minLength: 4)
+            Text("SmartRay").font(.system(size: 19, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            Button {
+                keyboardFocused = false
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape").font(.system(size: 20, weight: .medium))
+                    .frame(width: 44, height: 44)
+            }.buttonStyle(.plain).accessibilityLabel("Налаштування")
+        }
+        .padding(.horizontal, 18).padding(.vertical, 8)
+    }
+
+    private var voiceStage: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 16) {
+                    Spacer(minLength: 0)
+                    RayWaveOrb(
+                        mode: live.speechPaused ? .idle : live.speaking ? .speaking : live.isProcessing || live.starting ? .thinking : live.active ? .listening : live.armed ? .standby : .idle
+                    )
+                    .frame(width: min(geo.size.width * 0.69, 280), height: min(geo.size.width * 0.69, 280))
+                    .accessibilityHidden(true)
+                    Text(live.speaking ? (live.speechPaused ? "Пауза" : "Рей відповідає") : live.isProcessing || live.starting ? "Рей працює" : live.active ? "Рей слухає" : live.armed ? "Привіт, Рей" : "Чим можу допомогти?")
+                        .font(.system(.title2, design: .rounded, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                    Text(live.status)
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if !localAI.ready {
+                        Button {
+                            showSettings = true
+                        } label: {
+                            Label("Налаштувати локальний AI", systemImage: "arrow.down.circle")
+                                .font(.subheadline.weight(.medium))
+                        }.buttonStyle(.bordered)
+                    }
+                    if let last = live.messages.last, !last.user {
+                        Text(last.text.components(separatedBy: "\n\nДжерела:\n").first ?? last.text)
+                            .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height))
+                .padding(.horizontal, 18)
+            }.scrollIndicators(.hidden)
+        }
+    }
+
+    private var chatTranscript: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if live.messages.isEmpty {
+                        Text("Говори або напиши запитання.").foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    }
+                    ForEach(live.messages) { message in
+                        HStack(alignment: .top) {
+                            if message.user { Spacer(minLength: 40) }
+                            VStack(alignment: .leading, spacing: 8) {
+                                if message.user {
+                                    Text(message.text).foregroundStyle(.white).textSelection(.enabled)
+                                } else {
+                                    chatReply(message.text)
                                 }
-                                .padding(.horizontal, 14).padding(.vertical, 11)
-                                .background(message.user ? rayBlue : Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                                if !message.user { Spacer(minLength: 44) }
-                            }.id(message.id)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 11)
+                            .background(message.user ? Color.black : Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 20))
+                            if !message.user { Spacer(minLength: 40) }
+                        }.id(message.id)
                             .contextMenu {
                                 Button("Видалити", systemImage: "trash", role: .destructive) { live.deleteMessage(message.id) }
                             }
-                        }
-                        Color.clear.frame(height: 1).id("chat-bottom")
-                    }.padding(.horizontal, 16).padding(.vertical, 14)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: live.messages) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
-                .onChange(of: keyboardFocused) { _, focused in
-                    if focused { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("chat-bottom", anchor: .bottom) } }
-                }
-                .onAppear { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                    }
+                    if live.isProcessing && !live.speaking {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(live.status).font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                    }
+                    Color.clear.frame(height: 1).id("chat-bottom")
+                }.padding(16)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField("Запитай Рей…", text: $question, axis: .vertical)
-                    .lineLimit(1...5)
-                    .focused($keyboardFocused)
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
-                Button { sendChatText() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white).frame(width: 44, height: 44)
-                        .background(live.canSendText && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? rayBlue : Color.gray.opacity(0.5), in: Circle())
-                }.buttonStyle(.plain)
-                    .disabled(!live.canSendText || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Надіслати")
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: live.messages) { _, _ in proxy.scrollTo("chat-bottom", anchor: .bottom) }
+            .onChange(of: keyboardFocused) { _, focused in
+                if focused { proxy.scrollTo("chat-bottom", anchor: .bottom) }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.regularMaterial)
+            .onAppear { proxy.scrollTo("chat-bottom", anchor: .bottom) }
         }
-        .background(Color(uiColor: .systemBackground))
-        .toolbar(keyboardFocused ? .hidden : .visible, for: .tabBar)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
+    }
+
+    private var chatComposer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Запитай Рей…", text: $question, axis: .vertical)
+                .lineLimit(1...5)
+                .focused($keyboardFocused)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(Color.black.opacity(0.045), in: RoundedRectangle(cornerRadius: 24))
+            Button { sendChatText() } label: {
+                Image(systemName: "arrow.up").font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white).frame(width: 44, height: 44)
+                    .background(canSendPrompt ? Color.black : Color.gray.opacity(0.45), in: Circle())
+            }.buttonStyle(.plain).disabled(!canSendPrompt).accessibilityLabel("Надіслати")
+        }.padding(.horizontal, 16).padding(.vertical, 6)
+    }
+
+    private var canSendPrompt: Bool {
+        live.canSendText && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && model.recordingSince == nil && !model.finishingVideo
+    }
+
+    private func control(_ icon: String, label: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: prominent ? 24 : 19, weight: .medium))
+                .foregroundStyle(prominent ? Color.white : Color.black)
+                .frame(width: prominent ? 66 : 52, height: prominent ? 66 : 52)
+                .background(prominent ? Color.black : Color.black.opacity(0.055), in: Circle())
+        }.buttonStyle(.plain).accessibilityLabel(label)
+    }
+
+    private var chatControls: some View {
+        HStack(spacing: 17) {
+            control(showTranscript ? "waveform" : "text.bubble", label: showTranscript ? "Голосовий вигляд" : "Текстовий чат") {
+                keyboardFocused = false
+                showTranscript.toggle()
+            }
+            control(live.speaking ? (live.speechPaused ? "play.fill" : "pause.fill") : "camera.viewfinder",
+                    label: live.speaking ? (live.speechPaused ? "Продовжити" : "Пауза") : "Знімок для аналізу") {
+                if live.speaking { live.toggleSpeechPause() }
+                else {
+                    liveVision = true
+                    let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
+                    question = ""
+                    submitPrompt(prompt.isEmpty ? "Подивись, що я бачу." : "Подивись на знімок і відповідай: " + prompt, forceImage: true)
+                }
+            }.disabled(!live.speaking && (!live.canSendText || model.photoPending || model.recordingSince != nil || model.finishingVideo))
+            control(live.active || live.starting || live.armed ? "mic.slash.fill" : "mic.fill",
+                    label: live.active || live.starting || live.armed ? "Вимкнути мікрофон" : "Почати розмову", prominent: true) {
+                keyboardFocused = false
+                if live.active || live.starting || live.armed {
+                    chatStartTask?.cancel(); chatStartTask = nil; live.shutdown()
+                } else { startChat() }
+            }.disabled(model.recordingSince != nil || model.finishingVideo || (live.isProcessing && !live.active && !live.armed))
+            if live.speaking || live.isProcessing {
+                control("stop.fill", label: live.speaking ? "Зупинити голос" : "Скасувати відповідь") {
+                    if live.speaking { live.stopSpeech() } else { live.cancelTurn() }
+                }
+            } else {
+                control("ellipsis", label: "Дії чату") {
                     keyboardFocused = false
-                    chatStartTask?.cancel(); chatStartTask = nil
-                    live.shutdown()
-                    tab = .home
-                } label: {
-                    Label("Вийти", systemImage: "chevron.left")
-                        .labelStyle(.titleAndIcon)
+                    showChatActions = true
                 }
-                .accessibilityLabel("Вийти з чату")
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Очистити чат", systemImage: "trash") { confirmClearChat = true }.disabled(live.messages.isEmpty)
-            }
+        }
+        .padding(.vertical, 12).padding(.horizontal, 16)
+        .confirmationDialog("Чат", isPresented: $showChatActions, titleVisibility: .visible) {
+            Button("Очистити чат", role: .destructive) { confirmClearChat = true }.disabled(live.messages.isEmpty)
+            Button("Скасувати", role: .cancel) {}
         }
     }
 
@@ -713,9 +768,18 @@ struct Dashboard: View {
 
     private func sendChatText() {
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, live.canSendText else { return }
+        guard canSendPrompt else { return }
         question = ""
-        Task { await live.sendText(prompt) }
+        submitPrompt(prompt)
+    }
+
+    private func submitPrompt(_ prompt: String, forceImage: Bool = false) {
+        Task {
+            await live.sendText(prompt, forceImage: forceImage, frame: { request in
+                guard liveVision else { return nil }
+                return try await model.captureForChat(prompt: request)
+            })
+        }
     }
 
     private var gallery: some View {
@@ -772,21 +836,6 @@ struct Dashboard: View {
                     Button("Повторити ініціалізацію") { model.configureSDK() }
                 }
                 if !model.registered { Button("Зареєструвати в Meta AI") { Task { await model.register() } } }
-            }
-            Section("Запуск застосунку") {
-                Picker("Стартова вкладка", selection: $startupTab) {
-                    ForEach(RayTab.allCases, id: \.self) { item in
-                        Text(item.label).tag(item)
-                    }
-                }
-                Text("Якщо вибрати Чат, голосовий асистент запускається одразу після відкриття SmartRay (після першого підтвердження доступу).").font(.footnote).foregroundStyle(.secondary)
-            }
-            Section("Зовнішній вигляд") {
-                Picker("Тема", selection: $appearance) {
-                    Text("Системна").tag("system")
-                    Text("Світла").tag("light")
-                    Text("Темна").tag("dark")
-                }
             }
             Section("Про SmartRay") {
                 LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
@@ -859,7 +908,7 @@ struct Dashboard: View {
                     Text("Детальна").tag("detail")
                 }
                 Text("Розмір знімка змінюється безпосередньо на окулярах до передавання. Якість звичайних фото не змінюється.").font(.footnote).foregroundStyle(.secondary)
-                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка «Вийти» повністю вимикає асистента. Через 30 секунд тиші Рей повертається до очікування. У режимі очікування Whisper Tiny запускається лише після виявлення мовлення, якщо локальне розпізнавання iOS недоступне. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
+                Text("Очікування фрази працює локально, поки Рей увімкнена та Bluetooth-мікрофон доступний. Якщо українське розпізнавання iOS недоступне, використовується локальний Whisper. Кнопка мікрофона повністю вимикає асистента. Через 30 секунд тиші Рей повертається до очікування. У режимі очікування Whisper Tiny запускається лише після виявлення мовлення, якщо локальне розпізнавання iOS недоступне. Фонова робота залежить від iOS.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -1033,7 +1082,6 @@ struct Dashboard: View {
     private func analyzeFrame() {
         guard connected, !model.photoPending, !model.analyzing, model.recordingSince == nil else { return }
         keyboardFocused = false
-        tab = .vision
         Task { await model.analyzeCamera() }
     }
     private func primary(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
