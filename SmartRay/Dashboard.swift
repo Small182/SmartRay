@@ -75,10 +75,10 @@ struct Dashboard: View {
     @AppStorage("rayUseGPU") private var useGPU = true
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
-    @State private var cfAccount = ""
-    @State private var cfToken = ""
     @State private var routerToken = ""
-    @State private var routerEnabled = false
+    @State private var routerChat = RayCloud.chatModel
+    @State private var routerVision = RayCloud.visionModel
+    @State private var routerFallback = false
     @State private var azureKey = ""
     @State private var azureStatus = ""
     @AppStorage("azureSpeechRegion") private var azureRegion = ""
@@ -91,7 +91,7 @@ struct Dashboard: View {
     @AppStorage("liveWake") private var liveWake = true
     @AppStorage("liveVision") private var liveVision = true
     @AppStorage("raySpeechStress") private var speechStress = true
-    @AppStorage("liveConsent") private var liveConsent = false
+    @AppStorage("liveOpenRouterConsent") private var liveConsent = false
     @State private var confirmLive = false
     @State private var wakeAfterConsent = false
     @State private var chatStartTask: Task<Void, Never>?
@@ -162,10 +162,10 @@ struct Dashboard: View {
             if enabled { location.refresh() } else { location.clear() }
         }
         .onAppear {
-            cfAccount = RayCloud.account
-            cfToken = RayCloud.key("cloudflare") ?? ""
             routerToken = RayCloud.key("openrouter") ?? ""
-            routerEnabled = UserDefaults.standard.bool(forKey:"rayOpenRouterEnabled")
+            routerChat = RayCloud.selected(vision:false)
+            routerVision = RayCloud.selected(vision:true)
+            routerFallback = RayCloud.fallbackEnabled
             azureKey = RayAzureVoice.key() ?? ""
             tavilyKey = RayTavily.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
@@ -198,7 +198,7 @@ struct Dashboard: View {
                 startChat(waitForWake: wakeAfterConsent)
             }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються Cloudflare для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
+        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються OpenRouter та його провайдерам для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
         .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
             Button("Видалити", role: .destructive) { localAI.removeModels() }
             Button("Скасувати", role: .cancel) {}
@@ -482,7 +482,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("Cloudflare · Flash", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("OpenRouter · " + RayCloud.title(RayCloud.selected(vision:true)), systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -875,7 +875,7 @@ struct Dashboard: View {
                 LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
                 LabeledContent("Meta DAT SDK", value: "1.1.0")
                 Link("Репозиторій", destination: URL(string: "https://github.com/Small182/SmartRay")!)
-                Button("Тест локального AI") { showPicker = true }
+                Button("Тест аналізу фото") { showPicker = true }
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -883,23 +883,21 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Основний AI", value:"Gemma 4 26B")
-                TextField("Cloudflare Account ID",text:$cfAccount)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("Cloudflare API Token",text:$cfToken)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                Link("Отримати Account ID та токен",destination:URL(string:"https://developers.cloudflare.com/workers-ai/get-started/rest-api/")!)
-                Text("Використовуй Workers Free: 10 000 Neurons на добу. На платному тарифі Cloudflare може списувати кошти.").font(.footnote).foregroundStyle(.secondary)
-                Toggle("Резерв OpenRouter Free",isOn:$routerEnabled)
-                if routerEnabled {
-                    SecureField("OpenRouter API Key",text:$routerToken)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Link("Отримати ключ OpenRouter",destination:URL(string:"https://openrouter.ai/keys")!)
-                    Text("Якщо Cloudflare відхиляє запит, дозволяє передати текст, контекст та фото безкоштовним моделям OpenRouter.").font(.footnote).foregroundStyle(.secondary)
+                LabeledContent("Провайдер AI", value:"OpenRouter")
+                Picker("Голосовий чат", selection:$routerChat) {
+                    ForEach(RayCloud.chatChoices,id:\.self) { id in Text(RayCloud.title(id)).tag(id) }
                 }
-                Button("Зберегти AI") { localAI.saveCloud(account:cfAccount,token:cfToken,reserve:routerToken,useReserve:routerEnabled) }
+                Picker("Аналіз фото", selection:$routerVision) {
+                    ForEach(RayCloud.visionChoices,id:\.self) { id in Text(RayCloud.title(id)).tag(id) }
+                }
+                SecureField("OpenRouter API Key",text:$routerToken)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Link("Отримати ключ OpenRouter",destination:URL(string:"https://openrouter.ai/keys")!)
+                Toggle("Резерв OpenRouter Free",isOn:$routerFallback)
+                Text("Лише безкоштовні моделі. Резерв може використати додатковий запит при відмові сервісу; при HTTP 429 повтор не виконується.").font(.footnote).foregroundStyle(.secondary)
+                Button("Зберегти AI") { localAI.saveRouter(token:routerToken,chat:routerChat,vision:routerVision,fallback:routerFallback) }
                     .disabled(localAI.generating || live.isProcessing || live.active || live.armed)
-                Button("Перевірити AI") { Task { await localAI.testConnection() } }
+                Button("Перевірити чат (1 запит)") { Task { await localAI.testConnection() } }
                     .disabled(!localAI.configured || localAI.generating || live.isProcessing)
                 LabeledContent("API",value:localAI.configured ? "Налаштовано" : "Не налаштовано")
                 Text("Голос розпізнається на iPhone. Текст, контекст і фото за запитом передаються налаштованому провайдеру.").font(.footnote).foregroundStyle(.secondary)
@@ -1110,7 +1108,7 @@ struct Dashboard: View {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. Cloudflare аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. OpenRouter аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)

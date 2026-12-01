@@ -2,7 +2,8 @@ import Foundation
 import Security
 
 @MainActor enum RayCloud {
-    static let model = "@cf/google/gemma-4-26b-a4b-it"
+    static let chatModel = "baidu/ernie-5.5-flash-preview:free"
+    static let visionModel = "particle-ai/particle-1:free"
     static let reserve = "openrouter/free"
     private static func query(_ account: String) -> [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"SmartRay.CloudAI",kSecAttrAccount as String:account]
@@ -24,52 +25,64 @@ import Security
         var entry = q; entry[kSecValueData as String] = data; entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(entry as CFDictionary,nil) == errSecSuccess
     }
-    static var account: String { UserDefaults.standard.string(forKey:"rayCloudflareAccount") ?? "" }
-    static func validAccount(_ id: String) -> Bool { id.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) } }
-    static var cloudReady: Bool { validAccount(account) && !(key("cloudflare") ?? "").isEmpty }
-    static var reserveReady: Bool { UserDefaults.standard.bool(forKey:"rayOpenRouterEnabled") && !(key("openrouter") ?? "").isEmpty }
-    static var ready: Bool { cloudReady || reserveReady }
-
+    static var ready: Bool { !(key("openrouter") ?? "").isEmpty }
+    static var fallbackEnabled: Bool { UserDefaults.standard.bool(forKey:"rayRouterFallback") }
+    static let chatChoices = [chatModel, visionModel, reserve]
+    static let visionChoices = [visionModel, reserve]
+    static func selected(vision: Bool) -> String {
+        let choices = vision ? visionChoices : chatChoices
+        let saved = UserDefaults.standard.string(forKey:vision ? "rayRouterVisionModel" : "rayRouterChatModel")
+        return saved.flatMap { choices.contains($0) ? $0 : nil } ?? choices[0]
+    }
+    static func title(_ id: String) -> String {
+        switch id {
+        case chatModel: return "ERNIE 5.5 Flash"
+        case visionModel: return "Particle-1"
+        default: return "OpenRouter Free"
+        }
+    }
     private struct Failure: LocalizedError {
         let provider: String
         let status: Int
         let code: String
         let partial: Bool
-        var retryable: Bool { !partial && ([401,402,403,404,408,429,500,502,503,504].contains(status) || ["3036","3040","4005","5007"].contains(code)) }
+        var retryable: Bool { !partial && [404,500,502,503,504].contains(status) }
         var errorDescription: String? {
             let reason: String
             switch status {
             case 401: reason = "Перевір API-токен."
-            case 402,403: reason = "Немає доступу або вичерпано квоту. Перевір тариф Free і дозволи токена."
-            case 429: reason = "Ліміт або перевантаження сервісу."
+            case 402,403: reason = "Немає доступу або вичерпано квоту. Перевір API-ключ."
+            case 429: reason = "Ліміт або перевантаження сервісу. Автоматичний повтор вимкнено, щоб не витрачати квоту."
             default: reason = "Запит не виконано."
             }
             return "\(provider): \(reason) (HTTP \(status)\(code.isEmpty ? "" : ", код " + code))."
         }
     }
-    static func complete(messages:[[String:Any]], routing:Bool = false, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
-        if cloudReady, let token = key("cloudflare"), let url = URL(string:"https://api.cloudflare.com/client/v4/accounts/\(account)/ai/v1/chat/completions") {
-            do {
-                onProvider?("Cloudflare · Gemma 4 26B")
-                return try await request(url:url,token:token,model:model,provider:"Cloudflare",messages:messages,routing:routing,onFirst:onFirst)
-            } catch let error as Failure where reserveReady && error.retryable {
-                try Task.checkCancellation()
-            }
+    static func complete(messages:[[String:Any]], routing:Bool = false, vision:Bool = false, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
+        guard let token = key("openrouter"), !token.isEmpty else { throw RayError.failure("Додай API-ключ OpenRouter у Параметри → Асистент.") }
+        let id = selected(vision:vision)
+        let url = URL(string:"https://openrouter.ai/api/v1/chat/completions")!
+        onProvider?("OpenRouter · " + title(id))
+        do {
+            return try await request(url:url,token:token,model:id,provider:"OpenRouter · " + title(id),messages:messages,routing:routing,vision:vision,onFirst:onFirst)
+        } catch let error as Failure where fallbackEnabled && id != reserve && error.retryable {
+            try Task.checkCancellation()
+            onProvider?("OpenRouter · Free")
+            return try await request(url:url,token:token,model:reserve,provider:"OpenRouter · Free",messages:messages,routing:routing,vision:vision,onFirst:onFirst)
         }
-        guard reserveReady, let token = key("openrouter") else { throw RayError.failure("Налаштуй Cloudflare у Параметри → Асистент.") }
-        onProvider?("OpenRouter · Free")
-        return try await request(url:URL(string:"https://openrouter.ai/api/v1/chat/completions")!,token:token,model:reserve,provider:"OpenRouter",messages:messages,routing:routing,onFirst:onFirst)
     }
-    private static func request(url:URL,token:String,model:String,provider:String,messages:[[String:Any]],routing:Bool,onFirst:(@Sendable(String)->Void)?) async throws -> String {
-        var req = URLRequest(url:url); req.httpMethod = "POST"; req.timeoutInterval = 30
+    private static func request(url:URL,token:String,model:String,provider:String,messages:[[String:Any]],routing:Bool,vision:Bool,onFirst:(@Sendable(String)->Void)?) async throws -> String {
+        guard model == Self.reserve || model.hasSuffix(":free") else { throw RayError.failure("Платні моделі заблоковані.") }
+        var req = URLRequest(url:url); req.httpMethod = "POST"; req.timeoutInterval = 20
         req.setValue("Bearer "+token,forHTTPHeaderField:"Authorization")
         req.setValue("application/json",forHTTPHeaderField:"Content-Type")
         req.setValue("text/event-stream",forHTTPHeaderField:"Accept")
-        var payload:[String:Any] = ["model":model,"messages":messages,"stream":true,"temperature":routing ? 0.1 : 0.55,"max_tokens":routing ? 32 : 640]
-        if provider == "Cloudflare" { payload["chat_template_kwargs"] = ["enable_thinking":false] }
-        else { payload["provider"] = ["allow_fallbacks":true,"max_price":["prompt":0,"completion":0]] }
+        var payload:[String:Any] = ["model":model,"messages":messages,"stream":true,"temperature":routing ? 0.1 : 0.4,"max_tokens":routing ? 32 : (vision ? 384 : 512)]
+        payload["reasoning"] = ["enabled":false]
+        payload["provider"] = ["allow_fallbacks":true,"max_price":["prompt":0,"completion":0,"image":0,"request":0]]
+        req.setValue("SmartRay",forHTTPHeaderField:"X-OpenRouter-Title")
         req.httpBody = try JSONSerialization.data(withJSONObject:payload)
-        let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 80
+        let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 20; config.timeoutIntervalForResource = 45
         let session = URLSession(configuration:config); defer { session.invalidateAndCancel() }
         let (bytes,response) = try await session.bytes(for:req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -89,7 +102,8 @@ import Security
             if data == "[DONE]" { finished = true; break }
             guard let obj = (try? JSONSerialization.jsonObject(with:Data(data.utf8))) as? [String:Any] else { continue }
             if obj["error"] != nil || obj["success"] as? Bool == false {
-                throw Failure(provider:provider,status:429,code:errorCode(obj),partial:!output.isEmpty)
+                let code = errorCode(obj)
+                throw Failure(provider:provider,status:Int(code) ?? 500,code:code,partial:!output.isEmpty)
             }
             if let choice = (obj["choices"] as? [[String:Any]])?.first {
                 if let delta = choice["delta"] as? [String:Any], let chunk = delta["content"] as? String { output += chunk }
