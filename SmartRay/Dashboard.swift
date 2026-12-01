@@ -75,6 +75,7 @@ struct Dashboard: View {
     @AppStorage("rayUseGPU") private var useGPU = true
     @AppStorage("webSearch") private var webSearch = true
     @AppStorage("shareCity") private var shareCity = false
+    @State private var zaiKey = ""
     @State private var azureKey = ""
     @State private var azureStatus = ""
     @AppStorage("azureSpeechRegion") private var azureRegion = ""
@@ -158,6 +159,7 @@ struct Dashboard: View {
             if enabled { location.refresh() } else { location.clear() }
         }
         .onAppear {
+            zaiKey = RayZAI.key() ?? ""
             azureKey = RayAzureVoice.key() ?? ""
             tavilyKey = RayTavily.key() ?? ""
             if shareCity && screenshotMode == nil { location.refresh() }
@@ -190,7 +192,7 @@ struct Dashboard: View {
                 startChat(waitForWake: wakeAfterConsent)
             }
             Button("Скасувати", role: .cancel) {}
-        } message: { Text("Голос і фотографії обробляються локально на iPhone. Якщо ввімкнено пошук, пошукові слова та розпізнані ознаки предмета передаються пошуковому сервісу.") }
+        } message: { Text("Голос розпізнається локально. Текст, контекст діалогу та фото за запитом передаються Z.ai для відповіді. Якщо ввімкнено пошук, пошукові слова також передаються пошуковому сервісу.") }
         .confirmationDialog("Видалити локальні моделі?", isPresented: $confirmRemoveModels, titleVisibility: .visible) {
             Button("Видалити", role: .destructive) { localAI.removeModels() }
             Button("Скасувати", role: .cancel) {}
@@ -474,7 +476,7 @@ struct Dashboard: View {
                     }.buttonStyle(.plain).disabled(model.analyzing).accessibilityLabel("Почати аналіз")
                     Text("Що я бачу?").font(.title2.bold())
                     Text(connected ? "Торкнись, щоб зробити фото й проаналізувати його без трансляції." : "Підключи окуляри або вибери фото для аналізу.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Label("Локальний AI · CPU", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
+                    Label("Z.ai · Flash", systemImage: "cpu").font(.caption).foregroundStyle(.secondary)
                     Button("Вибрати фото", systemImage: "photo") { showPicker = true }.buttonStyle(.bordered)
                 }.frame(maxWidth: .infinity).rayCard()
                 if !model.analysis.isEmpty {
@@ -624,7 +626,7 @@ struct Dashboard: View {
                         Button {
                             showSettings = true
                         } label: {
-                            Label("Налаштувати локальний AI", systemImage: "arrow.down.circle")
+                            Label("Налаштувати Z.ai", systemImage: "arrow.down.circle")
                                 .font(.subheadline.weight(.medium))
                         }.buttonStyle(.bordered)
                     }
@@ -858,38 +860,29 @@ struct Dashboard: View {
     private var assistantSettings: some View {
         Form {
             Section("Асистент") {
-                LabeledContent("Чат і камера", value: localAI.largeSelected ? "Qwen3-VL 4B" : "Qwen3-VL 2B")
-                Toggle("Прискорення Metal на екрані", isOn: $useGPU)
-                    .disabled(!localAI.gpuAvailable)
-                LabeledContent("Останній рушій", value: localAI.backend)
-                Text("У фоні — CPU. Якщо Metal недоступний або повертає помилку, використовується CPU.").font(.footnote).foregroundStyle(.secondary)
+                LabeledContent("Чат", value: RayZAI.textModel)
+                LabeledContent("Камера", value: RayZAI.visionModel)
+                SecureField("API-ключ Z.ai", text: $zaiKey)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button("Зберегти ключ") { localAI.saveKey(zaiKey) }
+                    .disabled(localAI.generating || live.isProcessing || live.active || live.armed)
+                Button("Перевірити Z.ai") { Task { await localAI.testConnection() } }
+                    .disabled(!localAI.configured || localAI.generating || live.isProcessing)
+                Link("Отримати API-ключ", destination: URL(string:"https://z.ai/manage-apikey/apikey-list")!)
+                LabeledContent("API", value: localAI.configured ? "Ключ збережено" : "Не налаштовано")
+                Text("Тільки Flash-моделі. Текст запиту, необхідний контекст і фото за запитом передаються Z.ai через інтернет. Платні моделі та вбудований платний пошук не використовуються. Безкоштовні квоти залежать від Z.ai.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Українські наголоси (озвучення)", isOn: $speechStress)
                 LabeledContent("Розпізнавання", value: localAI.enhancedSpeech ? "Whisper Tiny / Small" : "Whisper Tiny / Base")
-                LabeledContent("Моделі", value: localAI.ready ? "Готові" : "Потрібно завантажити")
+                LabeledContent("Голосові моделі", value: localAI.speechReady ? "Готові" : "Потрібно завантажити")
                 if localAI.preparing { ProgressView() }
                 if !localAI.status.isEmpty { Text(localAI.status).font(.caption) }
-                Button(localAI.ready ? "Перевірити моделі" : "Завантажити локальні моделі (~2 ГБ)") {
+                Button(localAI.speechReady && localAI.enhancedSpeech ? "Перевірити Whisper" : "Завантажити Whisper Tiny / Small") {
                     Task { await localAI.prepare() }
-                }.disabled(localAI.preparing || localAI.generating || live.active || live.armed)
-                if localAI.ready {
-                    if ProcessInfo.processInfo.physicalMemory >= 7_000_000_000 {
-                        if localAI.largeReady {
-                            Toggle("Потужніша Qwen 4B", isOn: Binding(get: { localAI.largeSelected }, set: { localAI.selectLarge($0) }))
-                                .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
-                        } else {
-                            Button("Завантажити Qwen 4B (~3 ГБ)") { Task { await localAI.installLargeModel() } }
-                                .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
-                        }
-                        Text("4B — експериментальний режим. Більше пам’яті й часу на відповідь; 2B залишається доступною.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if !localAI.enhancedSpeech {
-                        Button("Покращити розпізнавання · Whisper Small") { Task { await localAI.upgradeSpeech() } }
-                            .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
-                    }
-                    Button("Видалити моделі", role: .destructive) { confirmRemoveModels = true }
-                        .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
-                }
-                Text("Одноразове завантаження через Wi-Fi. Після цього чат, розпізнавання голосу та фото не потребують API. CPU-режим розрахований на роботу із заблокованим екраном. Пошук обробляється локальним AI.").font(.footnote).foregroundStyle(.secondary)
+                }.disabled(localAI.preparing || localAI.generating || live.active || live.armed || live.isProcessing)
+                Button("Видалити старі Qwen-моделі", role: .destructive) { localAI.deleteLegacyAI() }
+                Button("Видалити локальні голосові моделі", role: .destructive) { confirmRemoveModels = true }
+                    .disabled(localAI.preparing || localAI.generating || live.active || live.armed)
+                Text("Розпізнавання мовлення й українське озвучення залишаються на iPhone. Для текстового чату достатньо API-ключа.").font(.footnote).foregroundStyle(.secondary)
                 Toggle("Озвучувати результати", isOn: $model.speakResults)
                 Picker("Мова озвучення", selection: $model.voiceLanguage) {
                     Text("Українська").tag("uk-UA")
@@ -1083,7 +1076,7 @@ struct Dashboard: View {
                     LabeledContent("Місто", value: location.status)
                     Button("Оновити місто", systemImage: "location") { location.refresh() }
                 }
-                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. AI аналізує результати локально. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
+                Text("Для актуальних запитів використовується Tavily або DuckDuckGo. Z.ai аналізує результати пошуку. Зовнішній пошук може мати обмеження. До AI передається лише назва міста за згодою, без координат.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .scrollDismissesKeyboard(.interactively)
