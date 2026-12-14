@@ -64,7 +64,7 @@ import Security
     }
     static func selected(vision: Bool) -> String { chatModel }
     static func title(_ id: String) -> String { "Gemini 2.5 Flash-Lite" }
-    static func complete(messages:[[String:Any]], routing:Bool = false, vision:Bool = false, allowReserve:Bool = false, search:Bool = false, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
+    static func complete(messages:[[String:Any]], routing:Bool = false, vision:Bool = false, allowReserve:Bool = false, search:Bool = false, maxOutputTokens:Int = 256, onFirst:(@Sendable(String)->Void)? = nil, onProvider:((String)->Void)? = nil) async throws -> String {
         guard let token = key("gemini"), !token.isEmpty else { throw RayError.failure("Додай API-ключ Gemini у Параметри → Асистент.") }
         onProvider?(title(chatModel))
         var contents = [[String:Any]]()
@@ -84,7 +84,7 @@ import Security
             }
             if !parts.isEmpty { contents.append(["role":role == "assistant" ? "model" : "user","parts":parts]) }
         }
-        var payload:[String:Any] = ["contents":contents,"generationConfig":["temperature":routing ? 0.1 : 0.4,"maxOutputTokens":routing ? 32 : 1024,"thinkingConfig":["thinkingBudget":0]]]
+        var payload:[String:Any] = ["contents":contents,"generationConfig":["temperature":routing ? 0.1 : 0.4,"maxOutputTokens":routing ? 32 : maxOutputTokens,"thinkingConfig":["thinkingBudget":0]]]
         if !system.isEmpty { payload["systemInstruction"] = ["parts":[["text":system]]] }
         if search && !routing { payload["tools"] = [["google_search":[String:Any]()]] }
         var req = URLRequest(url:URL(string:"https://generativelanguage.googleapis.com/v1beta/models/\(chatModel):generateContent")!)
@@ -99,6 +99,9 @@ import Security
         if status == 429 { setCooldown(http) }
         guard status == 200 else { throw RayError.failure("Gemini: HTTP \(status). " + (status == 429 ? "Ліміт запитів вичерпано." : "Перевір API-ключ та доступ до моделі.")) }
         let obj = try JSONSerialization.jsonObject(with:data) as? [String:Any]
+        if let usage = obj?["usageMetadata"] as? [String:Any], let total = usage["totalTokenCount"] as? Int {
+            UserDefaults.standard.set(total,forKey:"rayGeminiLastTokens")
+        }
         let candidate = (obj?["candidates"] as? [[String:Any]])?.first
         let content = candidate?["content"] as? [String:Any]
         let parts = content?["parts"] as? [[String:Any]] ?? []

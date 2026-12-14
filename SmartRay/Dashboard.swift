@@ -895,6 +895,9 @@ struct Dashboard: View {
                         LabeledContent("Витрачено на пристрої", value:"\(RayCloud.used24h) / \(RayCloud.dailyBudget)")
                         ProgressView(value:Double(min(RayCloud.used24h,RayCloud.dailyBudget)),total:Double(RayCloud.dailyBudget))
                         LabeledContent("Залишок бюджету", value:"\(max(0,RayCloud.dailyBudget - RayCloud.used24h))")
+                        if let tokens = UserDefaults.standard.object(forKey:"rayGeminiLastTokens") as? Int {
+                            LabeledContent("Токенів в останньому запиті", value:"\(tokens)")
+                        }
                         if RayCloud.cooldownSeconds > 0 { Text("Пауза Gemini: \(RayCloud.cooldownSeconds) с").foregroundStyle(.orange).font(.footnote) }
                     }
                 }
