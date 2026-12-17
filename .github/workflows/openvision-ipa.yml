@@ -1,0 +1,90 @@
+name: OpenVision UA · SmartRay cloud runner
+
+on:
+  push:
+    branches: [openvision-visor]
+    paths: ['.github/workflows/openvision-ipa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openvision-ua-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Small182/OpenVision
+          ref: 37fe42e0f99bf3280f33ada7b94a2a31ff082d93
+          persist-credentials: false
+
+      - name: Prepare developer-mode configuration
+        run: |
+          cat > Config.xcconfig <<'EOF'
+          DEVELOPMENT_TEAM =
+          PRODUCT_BUNDLE_IDENTIFIER = com.small182.openvision
+          META_APP_ID = 0
+          CLIENT_TOKEN =
+          APP_LINK_URL_SCHEME = openvision
+          EOF
+          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
+
+      - name: Check Xcode and Metal
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h .
+          test "$(uname -m)" = arm64
+          xcrun --sdk iphoneos --find metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-xcode-27-${{ hashFiles('OpenVision.xcodeproj/project.pbxproj', 'project.yml') }}
+
+      - name: Build unsigned Release app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project OpenVision.xcodeproj \
+            -scheme OpenVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath .spm \
+            -derivedDataPath DerivedData \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= 2>&1 | tee xcodebuild.log
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/OpenVision.app Payload/
+          zip -qry OpenVision-UA-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenVision-UA-unsigned-ipa
+          path: OpenVision-UA-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: OpenVision-UA-build-logs
+          path: |
+            xcodebuild.log
+            DerivedData/Logs/Build/*.xcactivitylog
+          if-no-files-found: ignore
