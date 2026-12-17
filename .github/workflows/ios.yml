@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Small182/OpenVision
-          ref: de91b5b7ec444b1cdd60a947d5d7d12842601cc7
+          ref: 348b299851a0cbd73b2af098914ff906ae29ee6e
           persist-credentials: false
 
       - name: Prepare developer-mode configuration
@@ -41,6 +41,13 @@ jobs:
           df -h .
           test "$(uname -m)" = arm64
           xcrun --sdk iphoneos --find metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Prepare Supertonic and Ukrainian stress dictionary
+        run: |
+          bash scripts/prepare-supertonic.sh
+          bash scripts/prepare-stress.sh
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
 
       - name: Cache Swift packages
         uses: actions/cache@v4
