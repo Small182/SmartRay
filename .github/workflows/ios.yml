@@ -20,8 +20,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Small182/OpenVision
-          ref: 9f9e8f5d53f521b91c8ca3187a17b6b86f775c71
+          ref: 700d1a047e0db62aa9de8b708572c45fc90d72d6
           persist-credentials: false
+
+      - name: Reuse SmartRay artwork
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Small182/SmartRay/85a2f9b970b568f03b6b8e192bbe078104d1121d/artwork/SmartRay-icon.jpg -o /tmp/smartray-icon.jpg
+          sips -s format png -z 1024 1024 /tmp/smartray-icon.jpg --out OpenVision/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
 
       - name: Prepare developer-mode configuration
         run: |
