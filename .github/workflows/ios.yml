@@ -1,70 +1,89 @@
 name: SmartRay · GitHub cloud build
+
 on:
   push:
     branches: [openvision-visor]
   workflow_dispatch:
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: Small182/OpenVision
+          ref: 37fe42e0f99bf3280f33ada7b94a2a31ff082d93
           persist-credentials: false
-      - name: Check host and source
+
+      - name: Prepare developer-mode configuration
+        run: |
+          cat > Config.xcconfig <<'EOF'
+          DEVELOPMENT_TEAM =
+          PRODUCT_BUNDLE_IDENTIFIER = com.small182.openvision
+          META_APP_ID = 0
+          CLIENT_TOKEN =
+          APP_LINK_URL_SCHEME = openvision
+          EOF
+          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
+
+      - name: Check Xcode and Metal
         run: |
           xcodebuild -version
-          uname -m
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h .
           test "$(uname -m)" = arm64
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Prepare Supertonic
-        run: bash scripts/prepare-supertonic.sh
-      - name: Prepare Ukrainian stress dictionary
-        run: bash scripts/prepare-stress.sh
-      - name: Generate project
-        run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
-          sips -s format png -z 1024 1024 artwork/SmartRay-icon.jpg --out SmartRay/Assets.xcassets/AppIcon.appiconset/AppIcon.png
-          xcodegen generate
-      - name: Build unsigned app
+          xcrun --sdk iphoneos --find metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-xcode-27-${{ hashFiles('OpenVision.xcodeproj/project.pbxproj', 'project.yml') }}
+
+      - name: Build unsigned Release app
         run: |
           set -o pipefail
-          xcodebuild -project SmartRay.xcodeproj -scheme SmartRay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
-      - name: Package
+          xcodebuild build \
+            -project OpenVision.xcodeproj \
+            -scheme OpenVision \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath .spm \
+            -derivedDataPath DerivedData \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= 2>&1 | tee xcodebuild.log
+
+      - name: Package IPA
         run: |
-          rm -rf Payload
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/SmartRay.app Payload/
-          zip -qry SmartRay-unsigned.ipa Payload
-      - name: Package Bluetooth Classic variant
-        run: |
-          python3 - <<'PY'
-          import plistlib
-          from pathlib import Path
-          p = Path("Payload/SmartRay.app/Info.plist")
-          with p.open("rb") as f: d = plistlib.load(f)
-          d["UIBackgroundModes"] = ["processing", "external-accessory", "audio"]
-          d["UISupportedExternalAccessoryProtocols"] = ["com.meta.ar.wearable"]
-          d.pop("NSLocalNetworkUsageDescription", None)
-          d.pop("NSBonjourServices", None)
-          d["CFBundleDisplayName"] = "SmartRay BT"
-          with p.open("wb") as f: plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
-          PY
-          zip -qry SmartRay-Bluetooth-unsigned.ipa Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/OpenVision.app Payload/
+          zip -qry OpenVision-UA-unsigned.ipa Payload
+
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartRay-Bluetooth-unsigned-ipa
-          path: SmartRay-Bluetooth-unsigned.ipa
+          name: OpenVision-UA-unsigned-ipa
+          path: OpenVision-UA-unsigned.ipa
           if-no-files-found: error
           retention-days: 7
+
       - uses: actions/upload-artifact@v4
+        if: failure()
         with:
-          name: SmartRay-unsigned-ipa
-          path: SmartRay-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 7
+          name: OpenVision-UA-build-logs
+          path: |
+            xcodebuild.log
+            DerivedData/Logs/Build/*.xcactivitylog
+          if-no-files-found: ignore
