@@ -868,7 +868,7 @@ struct Dashboard: View {
             }
             Section("Про SmartRay") {
                 LabeledContent("Версія", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0")
-                LabeledContent("Meta DAT SDK", value: "1.1.0")
+                LabeledContent("Meta DAT SDK", value: "1.1.1")
                 Link("Репозиторій", destination: URL(string: "https://github.com/Small182/SmartRay")!)
                 Button("Тест аналізу фото") { showPicker = true }
             }

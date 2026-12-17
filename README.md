@@ -13,18 +13,18 @@
 ## Збірка
 
 Xcode 26.4+, iOS 17.2+, XcodeGen. Виконати xcodegen generate, відкрити SmartRay.xcodeproj.
-SDK Meta DAT 1.1.0, https://github.com/meta/meta-wearables-dat-ios.
+SDK Meta DAT 1.1.1, https://github.com/meta/meta-wearables-dat-ios.
 Увімкнути Developer Mode в Meta AI. Для локального тесту MetaAppID=0.
 
 ## Підпис і обмеження
 
 IPA з Actions непідписана. Для встановлення на iPhone потрібен підпис, наприклад Sideloadly.
-Безкоштовна Apple Personal Team може не підтримувати Hotspot Configuration і Access Wi-Fi Information, потрібні DAT 1.1.0 для камери. Sideloadly не надає відсутніх entitlement. Наявність IPA не гарантує доступу до камери. Для тестування з платною командою підписати з SmartRay.entitlements через Xcode.
+Безкоштовна Apple Personal Team може не підтримувати Hotspot Configuration і Access Wi-Fi Information, потрібні DAT 1.1.1 для камери. Sideloadly не надає відсутніх entitlement. Наявність IPA не гарантує доступу до камери. Для тестування з платною командою підписати з SmartRay.entitlements через Xcode.
 Наразі не заявлено підтримку відеозапису, голосових запитань, Siri чи хмарного AI. Apple Vision не є GPT; класифікація повертає англомовні категорії. Подальші функції — після перевірки транспорту та підпису. Фото і локальний аналіз не надсилають кадри до AI-сервера.
 
 ## Безкоштовний тест Bluetooth Classic
 
-CI пакує також SmartRay-Bluetooth-unsigned.ipa з тієї ж непідписаної збірки SDK 1.1.0. Цей варіант декларує External Accessory (com.meta.ar.wearable) без Wi-Fi конфігурації та використовує той самий bundle ID. Підписати звичайним безкоштовним Apple ID через Sideloadly; не додавати Wi-Fi entitlement. Для локального тесту, не для App Store. Працездатність цього транспорту на поточній прошивці Gen 2 та після перепідпису не підтверджена. Встановлювати по одному варіанту; після зміни повторити реєстрацію в Meta AI. Якщо 1.1.0 не працює, наступний експеримент — SDK 0.9.0.
+CI пакує також SmartRay-Bluetooth-unsigned.ipa з тієї ж непідписаної збірки SDK 1.1.1. Цей варіант декларує External Accessory (com.meta.ar.wearable) без Wi-Fi конфігурації та використовує той самий bundle ID. Підписати звичайним безкоштовним Apple ID через Sideloadly; не додавати Wi-Fi entitlement. Для локального тесту, не для App Store. Працездатність цього транспорту на поточній прошивці Gen 2 та після перепідпису не підтверджена. Встановлювати по одному варіанту; після зміни повторити реєстрацію в Meta AI. Якщо 1.1.1 не працює, наступний експеримент — SDK 0.9.0.
 
 ## 0.2.0 — Apple-style interface
 
