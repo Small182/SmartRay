@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Small182/OpenVision
-          ref: fde4ea0ceb85abb12c8fae3baf23cdd14bb80f00
+          ref: 5afbb748549911486840720485a043f0238d4d3e
           persist-credentials: false
 
       - name: Prepare developer-mode configuration
