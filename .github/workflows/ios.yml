@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Small182/OpenVision
-          ref: 700d1a047e0db62aa9de8b708572c45fc90d72d6
+          ref: 0bd7c101b14cb77f80387df97651d72e3a56bd47
           persist-credentials: false
 
       - name: Reuse SmartRay artwork
