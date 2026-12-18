@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Small182/OpenVision
-          ref: 467236c9fc0f4409b0056d87a1b506591ae6d568
+          ref: 2b8f495bfd7bbab1fbcb6780c1c98b609dbe68df
           persist-credentials: false
 
       - name: Reuse SmartRay artwork
